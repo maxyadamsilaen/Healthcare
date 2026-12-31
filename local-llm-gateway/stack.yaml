@@ -1,0 +1,46 @@
+services:
+  roles:
+    image: postgres:17
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      PGHOST: db
+      POSTGRES_USER: gateway_owner
+      POSTGRES_DB: gateway_demo
+      PGPASSWORD: ${DB_PASSWORD}
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD}
+    volumes: [./scripts/init.sh:/init.sh:ro]
+    command: ["sh","/init.sh"]
+    networks: [lab]
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2.39.0
+    depends_on:
+      roles: {condition: service_completed_successfully}
+    environment:
+      DATABASE_URL: postgres://gateway_owner:${DB_PASSWORD}@db/gateway_demo?sslmode=disable
+    volumes: [./migrations:/db/migrations:ro]
+    command: ["--no-dump-schema","migrate"]
+    networks: [lab]
+  fixture:
+    build: .
+    command: ["uvicorn","tests.fixtures.provider:fixture","--factory","--host","0.0.0.0","--port","8111","--no-access-log"]
+    networks: [private]
+    profiles: [offline]
+  api:
+    build: .
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      CLIENT_A_KEY: ${CLIENT_A_KEY}
+      CLIENT_B_KEY: ${CLIENT_B_KEY}
+      DATABASE_URL: postgres://gateway_runtime:${RUNTIME_PASSWORD}@db/gateway_demo?sslmode=disable
+      MODE: ${MODE:-offline}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [lab,private]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health/readiness')"]
+      interval: 10s
+      retries: 20
+networks:
+  private: {internal: true}

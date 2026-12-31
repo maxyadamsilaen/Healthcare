@@ -1,0 +1,19 @@
+version: lab1
+aliases:
+  chat-auto: [a,b,c]
+  chat-fast: [a,b]
+  chat-smart: [c]
+targets:
+  - &base
+    id: a
+    provider: mock
+    model: synthetic-small
+    credential: MOCK_A
+    endpoint: fixture
+    local: true
+    priority: 1
+    caps: [stream, tools, json_object, json_schema]
+    input_rate: 3
+    output_rate: 15
+  - {<<: *base, id: b, credential: MOCK_B, priority: 2}
+  - {<<: *base, id: c, model: synthetic-large, priority: 3}

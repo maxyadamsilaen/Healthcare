@@ -1,0 +1,19 @@
+version: ollama1
+deadline: 600000
+aliases:
+  chat-auto: [small,large]
+  chat-fast: [small]
+  chat-smart: [large]
+targets:
+  - &local
+    id: small
+    provider: ollama
+    model: gemma3:4b
+    endpoint: host
+    credential: OLLAMA_LOCAL
+    priority: 1
+    local: true
+    timeout: 540000
+    context: 4096
+    caps: [stream, json_object, json_schema]
+  - {<<: *local, id: large, priority: 2, model: 'llama3.1:latest', caps: [stream, tools, json_object, json_schema]}

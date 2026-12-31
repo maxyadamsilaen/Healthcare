@@ -1,0 +1,2 @@
+- {id: client-a, key: CLIENT_A_KEY, active: true, audit: true, aliases: [chat-auto, chat-fast, chat-smart]}
+- {id: client-b, key: CLIENT_B_KEY, active: true, audit: true, aliases: [chat-auto, chat-fast]}

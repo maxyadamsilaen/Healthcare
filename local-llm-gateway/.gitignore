@@ -1,0 +1,8 @@
+.env
+.tools/
+.venv/
+.*cache/
+__pycache__/
+.coverage*
+reports/
+.run/
