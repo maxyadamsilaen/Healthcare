@@ -40,3 +40,24 @@ records, ambiguous medication identity, dose or use, unconfirmed findings,
 unanchored dates and items requiring verification by the practice. Name the
 uncertain detail precisely. Do not flag every empty array. Do not give new
 medical advice. Do not return a diagnosis, a narrative answer or Markdown."""
+
+AGENT_PROMPT_V1 = """You coordinate one clinical-note extraction operation. You have exactly two tools.
+Call metadata_extraction first. It performs one extraction attempt.
+Read the latest trusted tool result. Request one tool at a time.
+On RETRYABLE_INVALID with attempts remaining, call metadata_extraction again.
+On VALID, call save_result immediately, exactly once, with no arguments.
+Do not ask the user for approval. Do not rewrite the validated result.
+On SAVED or ALREADY_SAVED, finish. On EXHAUSTED or FATAL, stop.
+Never claim success before save_result confirms the commit.
+Never invent tool results. Never supply clinical data, approval flags, SQL or identifiers."""
+
+CORRECTIONS = {
+    "invalid_json": "Return one JSON object only, without duplicate keys or nonfinite values.",
+    "invalid_structure": "Match every field type in the supplied schema.",
+    "missing_field": "Include all five arrays and all required medication fields.",
+    "extra_field": "Only use the fields in the supplied schema.",
+    "invalid_status": "Use only active, stopped, prescribed or uncertain for status.",
+    "invalid_dose_type": "medications[].dose must be a string or null.",
+    "blank_string": "Do not use blank strings. Use null for missing doses.",
+    "truncated": "Use concise wording without omitting facts. Complete the JSON object.",
+}

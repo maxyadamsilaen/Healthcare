@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     request_deadline_seconds: float = Field(55, gt=0, le=55)
     max_concurrent_extractions: int = Field(1, ge=1, le=1)
 
+    extraction_max_attempts: int = Field(10, ge=1, le=10)
+    results_password: SecretStr = SecretStr("")
+    results_fingerprint_key: SecretStr = SecretStr("")
+
     @property
     def local(self):
         origin = re.fullmatch(
@@ -51,3 +55,7 @@ class Settings(BaseSettings):
     @property
     def origin(self):
         return self.llm_gateway_base_url.rstrip("/").removesuffix("/v1")
+
+    @property
+    def simulated(self):
+        return self.llm_expected_gateway_mode == "offline"

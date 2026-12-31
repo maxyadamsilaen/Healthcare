@@ -13,7 +13,8 @@ import httpx
 from dotenv import dotenv_values
 
 run = Path(".run")
-pid = run / "backend.pid"
+port = int(os.getenv("BACKEND_PORT", "8001"))
+pid = run / ("backend.pid" if port == 8001 else f"backend-{port}.pid")
 env = Path(".env")
 
 
@@ -27,6 +28,8 @@ def bootstrap():
 
 
 def start():
+    from results import runtime
+
     bootstrap()
     cfg = dotenv_values(env, interpolate=False)
     gateway = os.getenv("LLM_GATEWAY_API_KEY") or cfg.get("LLM_GATEWAY_API_KEY")
@@ -44,7 +47,7 @@ def start():
         raise SystemExit("Missing Gateway key")
     run.mkdir(exist_ok=True, mode=0o700)
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 8001))
+        sock.bind(("127.0.0.1", port))
     child_env = {
         k: v
         for k, v in os.environ.items()
@@ -53,13 +56,18 @@ def start():
             "PATH",
             "HOME",
             "REQUEST_DEADLINE_SECONDS",
+            "EXTRACTION_MAX_ATTEMPTS",
             "MAX_CONCURRENT_EXTRACTIONS",
             "AI_BACKEND_API_KEY",
         )
         or k.startswith("LLM_")
     }
+    mode = child_env.get("LLM_EXPECTED_GATEWAY_MODE") or cfg.get(
+        "LLM_EXPECTED_GATEWAY_MODE", "offline"
+    )
+    child_env.update(runtime(mode))
     child_env.update(PYTHONPATH="src", LLM_GATEWAY_API_KEY=gateway)
-    with (run / "backend.log").open("a") as log:
+    with pid.with_suffix(".log").open("a") as log:
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -70,7 +78,7 @@ def start():
                 "--host",
                 "127.0.0.1",
                 "--port",
-                "8001",
+                str(port),
                 "--workers",
                 "1",
                 "--no-access-log",
@@ -85,7 +93,7 @@ def start():
         )
     pid.write_text(str(proc.pid))
     with httpx.Client(
-        base_url="http://127.0.0.1:8001", trust_env=False, timeout=6
+        base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=6
     ) as http:
         for _ in range(120):
             if proc.poll() is not None:
@@ -93,7 +101,7 @@ def start():
             try:
                 if http.get("/health").is_success:
                     status = http.get("/health/readiness").status_code
-                    print("http://127.0.0.1:8001/docs readiness", status)
+                    print(f"http://127.0.0.1:{port}/docs readiness", status)
                     if status != 200:
                         raise SystemExit(
                             "Backend aktif, periksa mode dan readiness Gateway"
@@ -116,7 +124,7 @@ def stop():
         if (
             str(Path.cwd() / ".venv/bin/python") not in cmd
             or "uvicorn clinical.api:create" not in cmd
-            or "--port 8001" not in cmd
+            or f"--port {port}" not in cmd
         ):
             raise SystemExit("PID tidak cocok")
         os.kill(number, signal.SIGTERM)
@@ -133,11 +141,13 @@ def stop():
 
 def doctor():
     print(sys.version.split()[0])
-    for port in (8000, 8001, 11434):
+    for service_port in (8000, port, 11434, 55434):
         with socket.socket() as sock:
             print(
-                port,
-                "listening" if not sock.connect_ex(("127.0.0.1", port)) else "free",
+                service_port,
+                "listening"
+                if not sock.connect_ex(("127.0.0.1", service_port))
+                else "free",
             )
 
 

@@ -20,10 +20,18 @@ class ClinicalNoteIn(StrictModel):
         return value
 
 
+def filled(value):
+    if value is not None and (not value.strip() or "\x00" in value):
+        raise ValueError("invalid string")
+    return value
+
+
 class Medication(StrictModel):
     name: str
     dose: str | None
     status: Literal["active", "stopped", "prescribed", "uncertain"]
+
+    _validate = field_validator("name", "dose")(filled)
 
 
 class ClinicalNoteResult(StrictModel):
@@ -32,3 +40,12 @@ class ClinicalNoteResult(StrictModel):
     allergies_or_warnings: list[str]
     follow_up_actions: list[str]
     uncertainty_flags: list[str]
+
+    @field_validator(
+        "symptoms", "allergies_or_warnings", "follow_up_actions", "uncertainty_flags"
+    )
+    @classmethod
+    def check_items(cls, items):
+        for item in items:
+            filled(item)
+        return items

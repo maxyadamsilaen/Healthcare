@@ -40,14 +40,18 @@ async def main():
     async with AsyncExitStack() as stack:
         urls = cfg.urls()
         if mode == "offline":
+            provider = fixture()
             urls["fixture"] = await stack.enter_async_context(
-                serve(counted(fixture(), "provider"))
+                serve(counted(provider, "provider"))
             )
         app = create(cfg, os.environ["TEST_DSN"], urls)
         url = await stack.enter_async_context(serve(counted(app, "gateway")))
         print(json.dumps({"url": url}), flush=True)
         while line := await asyncio.to_thread(sys.stdin.readline):
-            if line.strip() == "stats":
+            if mode == "offline" and line.strip() == "truncate-twice":
+                provider.state.actions.extend(["truncate", "truncate"])
+                result = {"queued": 2}
+            elif line.strip() == "stats":
                 await asyncio.wait_for(app.state.audit.flush(), 10)
                 result = {**counts, "lost": app.state.audit.lost}
             else:

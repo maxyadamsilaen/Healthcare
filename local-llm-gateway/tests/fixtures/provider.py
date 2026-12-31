@@ -51,6 +51,8 @@ def fixture(record=False):
                 )
             except (ValueError, KeyError, IndexError, TypeError, RecursionError):
                 return JSONResponse({"error": {"message": "unsupported schema"}}, 400)
+        if action == "truncate":
+            text = text[:1]
         tool = body.tools and body.tool_choice != "none"
         call = (
             dict(

@@ -10,6 +10,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from scripts.results import runtime
 from tests.support import AUTH, NOTES, RESULTS, envelope, post
 
 
@@ -51,7 +52,10 @@ async def test_retry_only_third():
         calls.append((await req.json())["messages"][1]["content"])
         if len(calls) == 3:
             return JSONResponse({}, 503)
-        return envelope(RESULTS[[n["text"] for n in NOTES].index(calls[-1])])
+        return envelope(
+            RESULTS[[n["text"] for n in NOTES].index(calls[-1])],
+            trace=(await req.json())["gateway_options"]["client_trace_id"],
+        )
 
     async with serve(stub) as url:
         with socket.socket() as sock:
@@ -68,6 +72,7 @@ async def test_retry_only_third():
                 pass_fds=[sock.fileno()],
                 env={
                     "PYTHONPATH": "src",
+                    **runtime("offline"),
                     "PATH": os.environ["PATH"],
                     "LLM_GATEWAY_BASE_URL": url,
                     "AI_BACKEND_API_KEY": "CALLER_SENTINEL",

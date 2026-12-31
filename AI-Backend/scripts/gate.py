@@ -18,7 +18,14 @@ def score(parts, minimum):
 
 
 score([data["totals"]], 90)
-critical = {"extraction.py", "models.py", "protocol.py", "prompt.py"}
+critical = {
+    "agent.py",
+    "repository.py",
+    "extraction.py",
+    "models.py",
+    "protocol.py",
+    "prompt.py",
+}
 files = [r["summary"] for f, r in data["files"].items() if Path(f).name in critical]
 assert len(files) == len(critical)
 score(files, 95)

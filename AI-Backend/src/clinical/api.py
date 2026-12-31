@@ -3,6 +3,7 @@ import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, Request
@@ -16,6 +17,7 @@ from .extraction import Extractor
 from .gateway import Gateway
 from .models import ClinicalNoteIn, ClinicalNoteResult
 from .protocol import Correlation, Failure, decode
+from .repository import Repository
 
 PATH = "/v1/tools/metadata_extraction"
 
@@ -41,6 +43,16 @@ async def read_input(request, cfg):
         request.headers.get("authorization", "").encode(), ("Bearer " + key).encode()
     ):
         raise Failure(401, "unauthorized")
+    keys = request.headers.getlist("idempotency-key")
+    if keys:
+        try:
+            (key,) = keys
+            operation = UUID(key)
+            if operation.version != 4 or str(operation) != key.lower():
+                raise ValueError()
+            request.state.ids.operation = operation
+        except ValueError:
+            raise Failure(400, "invalid_idempotency_key") from None
     if (
         request.headers.get("content-type", "").partition(";")[0].lower().strip()
         != "application/json"
@@ -67,7 +79,8 @@ class Guard:
             return await self.app(scope, receive, send)
         request = Request(scope, receive)
         ids = request.state.ids = Correlation.fresh()
-        request.state.end = self.clock() + self.cfg.request_deadline_seconds
+        start = self.clock()
+        request.state.end = start + self.cfg.request_deadline_seconds
         extraction = scope["path"] == PATH and request.method == "POST"
         started = False
 
@@ -83,6 +96,24 @@ class Guard:
                         (b"x-trace-id", ids.trace.encode()),
                     ]
                 )
+                if extraction:
+                    ids.timing["total"] = self.clock() - start
+                    headers.extend(
+                        [
+                            (b"x-operation-id", str(ids.operation).encode()),
+                            (b"x-extraction-attempts", str(ids.attempts).encode()),
+                            (b"x-agent-model-calls", str(ids.calls).encode()),
+                            (b"x-save-calls", str(ids.saves).encode()),
+                            (b"x-action-source", ids.source.encode()),
+                            (
+                                b"server-timing",
+                                ", ".join(
+                                    f"{name};dur={seconds * 1000:.2f}"
+                                    for name, seconds in ids.timing.items()
+                                ).encode(),
+                            ),
+                        ]
+                    )
                 if ids.gateway:
                     headers.append((b"x-gateway-request-id", ids.gateway.encode()))
                 if extraction and message["status"] == 200:
@@ -118,6 +149,8 @@ class Guard:
             failure = Failure(504, "gateway_timeout")
         except Failure as exc:
             failure = exc
+        except Exception:
+            failure = Failure(500, "internal_error")
         if not started:
             await error(failure, ids)(scope, receive, respond)
 
@@ -136,22 +169,37 @@ async def connected(request, job):
         await asyncio.gather(task, waiter, return_exceptions=True)
 
 
-def create(settings=None, transport=None, clock=time.monotonic, *, test_slots=None):
+def create(
+    settings=None,
+    transport=None,
+    clock=time.monotonic,
+    *,
+    test_slots=None,
+    repository=None,
+    router=None,
+):
     cfg = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app):
         for name in ("httpx", "httpcore"):
             logging.getLogger(name).setLevel(logging.WARNING)
-        async with httpx.AsyncClient(
-            transport=transport,
-            trust_env=False,
-            follow_redirects=False,
-            timeout=cfg.llm_http_timeout_seconds,
-        ) as client:
+        async with (
+            httpx.AsyncClient(
+                transport=transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=cfg.llm_http_timeout_seconds,
+            ) as client,
+            repository or Repository(cfg) as repo,
+        ):
             app.state.gateway = Gateway(cfg, client)
             app.state.extractor = Extractor(
-                app.state.gateway, clock, test_slots or cfg.max_concurrent_extractions
+                app.state.gateway,
+                clock,
+                repo,
+                test_slots or cfg.max_concurrent_extractions,
+                router,
             )
             yield
 
@@ -169,6 +217,7 @@ def create(settings=None, transport=None, clock=time.monotonic, *, test_slots=No
     @app.get("/health/readiness")
     async def readiness():
         try:
+            await app.state.extractor.repo.find()
             await app.state.gateway.check()
         except (TimeoutError, Failure):
             return JSONResponse(dict(ready=False, local_only=cfg.local), 503)
@@ -177,12 +226,76 @@ def create(settings=None, transport=None, clock=time.monotonic, *, test_slots=No
     @app.post(
         PATH,
         response_model=ClinicalNoteResult,
+        description="One German note. Automatically persist the first technically valid result. Simulation does not verify clinical facts.",
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": "Idempotency-Key",
+                    "in": "header",
+                    "required": False,
+                    "schema": {"type": "string", "format": "uuid"},
+                    "description": "Random UUID v4 per operation, reuse after response loss.",
+                }
+            ]
+        },
+        responses={
+            200: {
+                "headers": {
+                    name: {"schema": schema}
+                    for name, schema in {
+                        **{
+                            name: {"type": "string", "format": "uuid"}
+                            for name in (
+                                "X-Operation-ID",
+                                "X-Result-ID",
+                                "X-Request-ID",
+                                "X-Trace-ID",
+                                "X-Gateway-Request-ID",
+                            )
+                        },
+                        **{
+                            name: {"type": "integer"}
+                            for name in (
+                                "X-Extraction-Attempts",
+                                "X-Agent-Model-Calls",
+                                "X-Saved-Attempts",
+                                "X-Save-Calls",
+                            )
+                        },
+                        "X-Save-Status": {
+                            "type": "string",
+                            "enum": ["saved", "already_saved"],
+                        },
+                        "X-Simulated": {"type": "boolean"},
+                        "X-Action-Source": {"type": "string"},
+                        "X-All-Empty": {"type": "boolean"},
+                    }.items()
+                }
+            },
+            409: {"description": "Operation conflict"},
+            502: {"description": "Protocol failure or exhausted attempts"},
+            503: {"description": "Store or gateway unavailable"},
+            504: {"description": "Deadline exceeded"},
+        },
         dependencies=[Depends(HTTPBearer(auto_error=False))],
     )
     async def extract(note: ClinicalNoteIn, request: Request):
-        return await connected(
+        ids = request.state.ids
+        stored = await connected(
             request,
             app.state.extractor.extract(note, request.state.ids, request.state.end),
+        )
+
+        ids.gateway = str(stored.gateway)
+        result = stored.result().model_dump()
+        return JSONResponse(
+            result,
+            headers={
+                "X-Save-Status": stored.status,
+                "X-Result-ID": str(stored.result_id),
+                "X-Saved-Attempts": str(stored.attempts),
+                "X-All-Empty": str(not any(result.values())).lower(),
+            },
         )
 
     return app

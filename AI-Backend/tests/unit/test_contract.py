@@ -72,7 +72,8 @@ def test_invalid_output(bad):
     with pytest.raises(ValidationError):
         ClinicalNoteResult.model_validate(bad)
     with pytest.raises(Failure):
-        parse(envelope(bad), Correlation.fresh(), "offline")
+        ids = Correlation.fresh()
+        parse(envelope(bad, trace=ids.trace), ids, "offline")
 
 
 @pytest.mark.parametrize(
@@ -217,6 +218,9 @@ def test_budget():
 
 
 async def test_fake_clock():
+    from itertools import chain, repeat
+    from unittest.mock import AsyncMock
+
     import httpx
 
     from clinical.extraction import Extractor
@@ -231,11 +235,15 @@ async def test_fake_clock():
             extractor = Extractor(
                 Gateway(
                     Settings(
-                        _env_file=None, ai_backend_api_key="a", llm_gateway_api_key="b"
+                        _env_file=None,
+                        ai_backend_api_key="a",
+                        llm_gateway_api_key="b",
+                        results_fingerprint_key="k" * 32,
                     ),
                     client,
                 ),
-                iter(ticks).__next__,
+                chain(ticks, repeat(3)).__next__,
+                AsyncMock(find=AsyncMock(return_value=None)),
             )
             if code == 429:
                 await extractor.available.acquire()

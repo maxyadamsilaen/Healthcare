@@ -1,4 +1,5 @@
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -7,6 +8,7 @@ import httpx
 
 from clinical.api import PATH, create
 from clinical.config import Settings
+from scripts.results import runtime
 
 NOTES = json.loads(Path(__file__).with_name("synthetic.json").read_text())
 NOTE = NOTES[-1]
@@ -65,11 +67,18 @@ RESULTS = [
 AUTH = {"Authorization": "Bearer CALLER_SENTINEL"}
 
 
-def envelope(value=None, mode="offline"):
+def envelope(value=None, mode="offline", trace="from_request"):
     return dict(
         model="chat-fast",
         gateway_metadata=dict(
-            request_id=str(uuid4()), mode=mode, simulated=mode == "offline"
+            request_id=str(uuid4()),
+            mode=mode,
+            simulated=mode == "offline",
+            trace=trace,
+            attempts=1,
+            fallback=False,
+            model="synthetic-small" if mode == "offline" else "gemma3:4b",
+            deployment="a" if mode == "offline" else "small",
         ),
         choices=[
             dict(
@@ -105,30 +114,47 @@ class Stub:
             )
         self.posts.append(req)
         if callable(self.response):
-            return await self.response(req)
-        if isinstance(self.response, Exception):
+            response = await self.response(req)
+        elif isinstance(self.response, Exception):
             raise self.response
-        return (
-            self.response
-            if self.response is not None
-            else httpx.Response(200, json=envelope(mode=self.mode))
-        )
+        else:
+            response = (
+                self.response
+                if self.response is not None
+                else httpx.Response(200, json=envelope(mode=self.mode))
+            )
+        if response.status_code == 200 and b"from_request" in response.content:
+            trace = json.loads(req.content)["gateway_options"]["client_trace_id"]
+            return httpx.Response(
+                200,
+                content=response.content.replace(b"from_request", trace.encode()),
+                headers=response.headers,
+            )
+        return response
 
 
 @asynccontextmanager
-async def harness(stub=None, slots=1, **options):
+async def harness(
+    stub=None, slots=1, router=None, repository=None, clock=time.monotonic, **options
+):
     cfg = Settings(
         _env_file=None,
         **(
             dict(
                 ai_backend_api_key="CALLER_SENTINEL",
+                **{k.lower(): v for k, v in runtime("offline").items()},
                 llm_gateway_api_key="GATEWAY_SENTINEL",
             )
             | options
         ),
     )
     app = create(
-        cfg, httpx.MockTransport(stub.handle) if stub else None, test_slots=slots
+        cfg,
+        httpx.MockTransport(stub.handle) if stub else None,
+        clock=clock,
+        test_slots=slots,
+        router=router,
+        repository=repository,
     )
     async with (
         app.router.lifespan_context(app),

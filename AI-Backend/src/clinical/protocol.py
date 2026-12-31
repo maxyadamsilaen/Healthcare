@@ -1,6 +1,8 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID, uuid4
+
+from pydantic import ValidationError
 
 from .models import ClinicalNoteResult
 
@@ -17,6 +19,13 @@ class Correlation:
     trace: str
     gateway: str | None = None
 
+    attempts: int = 0
+    calls: int = 0
+    operation: UUID = field(default_factory=uuid4)
+    timing: dict[str, float] = field(default_factory=dict)
+    source: str = "none"
+    saves: int = 0
+
     @classmethod
     def fresh(cls):
         return cls(str(uuid4()), str(uuid4()))
@@ -25,6 +34,7 @@ class Correlation:
         if (
             not isinstance(value, str)
             or str(UUID(value)) != value
+            or UUID(value).version != 4
             or self.gateway not in (None, value)
         ):
             raise ValueError()
@@ -50,14 +60,30 @@ def decode(raw: bytes):
     )
 
 
-def parse(body, ids, mode):
+class InvalidOutput(Failure):
+    def __init__(self, reason):
+        super().__init__(502, "invalid_model_output")
+        self.reason = reason
+
+
+def content(body, ids, mode, *, routing=False):
     try:
         meta = body["gateway_metadata"]
         ids.capture(meta["request_id"])
         if (
-            meta["mode"] != mode
+            meta["trace"] != ids.trace
+            or meta["mode"] != mode
             or meta["simulated"] is not (mode == "offline")
             or body["model"] != "chat-fast"
+            or type(meta["attempts"]) is not int
+            or meta["attempts"] != 1
+            or meta["fallback"] is not False
+            or (meta["model"], meta["deployment"])
+            not in (
+                (("synthetic-small", "a"), ("synthetic-small", "b"))
+                if mode == "offline"
+                else (("gemma3:4b", "small"),)
+            )
         ):
             raise ValueError()
         choices = body["choices"]
@@ -65,24 +91,54 @@ def parse(body, ids, mode):
             raise ValueError()
         choice = choices[0]
         message = choice["message"]
-        if message["role"] != "assistant":
-            raise ValueError()
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise Failure(502, "gateway_error") from None
-    try:
-        if (
-            choice["finish_reason"] != "stop"
-            or message.get("tool_calls") is not None
-            or message.get("refusal") is not None
-            or message.get("function_call") is not None
+        if message["role"] != "assistant" or any(
+            message.get(k) is not None
+            for k in ("tool_calls", "function_call", "refusal")
         ):
             raise ValueError()
-        content = message["content"]
-        if not isinstance(content, str):
+        if choice["finish_reason"] == "length" and not routing:
+            return None
+        if choice["finish_reason"] != "stop" or not isinstance(message["content"], str):
             raise ValueError()
-        return ClinicalNoteResult.model_validate(decode(content.encode()), strict=True)
-    except (ValueError, KeyError, RecursionError):
-        raise Failure(502, "invalid_model_output") from None
+        return message["content"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Failure(502, "gateway_error") from None
+
+
+def validate(raw):
+    try:
+        obj = decode(raw.encode())
+    except (ValueError, RecursionError):
+        raise InvalidOutput("invalid_json") from None
+    try:
+        return ClinicalNoteResult.model_validate(obj, strict=True)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_context=False)
+        reason = "invalid_structure"
+        for error in errors:
+            loc = error["loc"]
+            if (
+                len(loc) == 3
+                and loc[0] == "medications"
+                and loc[-1] == "dose"
+                and error["type"] == "string_type"
+            ):
+                reason = "invalid_dose_type"
+                break
+            reason = {
+                "missing": "missing_field",
+                "extra_forbidden": "extra_field",
+                "literal_error": "invalid_status",
+                "value_error": "blank_string",
+            }.get(error["type"], reason)
+        raise InvalidOutput(reason) from None
+
+
+def parse(body, ids, mode):
+    raw = content(body, ids, mode)
+    if raw is None:
+        raise InvalidOutput("truncated")
+    return validate(raw)
 
 
 def upstream(status, body, retry):
