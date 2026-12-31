@@ -170,6 +170,7 @@ def run(env):
             random.Random(1),
             fake.sleep,
         )
+        engine.ready = {t.id for t in reg.targets}
         return Run(
             engine,
             next(iter(keys.values())),

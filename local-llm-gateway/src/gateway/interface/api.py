@@ -24,15 +24,49 @@ from gateway.infrastructure.settings import Settings
 from gateway.usecase.engine import Engine, Run
 
 
-async def ready(app):
+async def ready(app, force=True):
     s = app.state
+    observed = s.generation
+    async with s.probe_lock:
+        if observed == s.generation and (force or time.monotonic() >= s.expires):
+            try:
+                async with asyncio.timeout(6):
+                    await s.pool.fetchval(
+                        "SELECT 1 FROM llm_gateway.llm_usage_logs LIMIT 1"
+                    )
+                    verified = await s.adapter.probe(s.reg)
+            except (
+                TimeoutError,
+                httpx.HTTPError,
+                asyncpg.PostgresError,
+                asyncpg.InterfaceError,
+                OSError,
+                ValueError,
+            ):
+                verified = set()
+            s.engine.ready = verified
+            s.generation += 1
+            s.expires = time.monotonic() + 5
+        return bool(s.engine.ready)
+
+
+async def until_disconnect(request, run):
+    task = asyncio.create_task(run.execute())
+
+    async def watch():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    watcher = asyncio.create_task(watch())
     try:
-        async with asyncio.timeout(6):
-            await s.pool.fetchval("SELECT 1 FROM llm_gateway.llm_usage_logs LIMIT 1")
-            s.engine.ready = await s.adapter.probe(s.reg)
-            return bool(s.engine.ready)
-    except (TimeoutError, httpx.HTTPError, asyncpg.PostgresError, OSError):
-        return False
+        await asyncio.wait([task, watcher], return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        raise Fault(499, "cancelled")
+    finally:
+        watcher.cancel()
+        task.cancel()
+        await asyncio.gather(task, watcher, return_exceptions=True)
 
 
 class Guard:
@@ -122,6 +156,10 @@ def create(settings=None, dsn=None, urls=None, repository=Repository):
             random.Random(),
             asyncio.sleep,
         )
+        s.probe_lock = asyncio.Lock()
+        s.generation = 0
+        s.expires = 0
+        s.engine.refresh = lambda: ready(app, False)
         await ready(app)
         try:
             yield
@@ -163,20 +201,26 @@ def create(settings=None, dsn=None, urls=None, repository=Repository):
 
     @private.get("/models")
     async def models(request: Request):
+        await ready(app, False)
         reg = app.state.reg
         return dict(
             object="list",
             data=[
                 dict(id=name, object="model", created=0, owned_by="gateway")
                 for name in request.state.client.aliases
-                if any(t.active and t.id in reg.aliases[name] for t in reg.targets)
+                if any(
+                    t.active
+                    and t.id in app.state.engine.ready
+                    and t.id in reg.aliases[name]
+                    for t in reg.targets
+                )
             ],
         )
 
     @private.post("/chat/completions")
     async def chat(body: Body, request: Request):
         run = Run(app.state.engine, request.state.client, body, request.state.rid)
-        result = await run.execute()
+        result = await until_disconnect(request, run)
         return SSE(run, result) if body.stream else result
 
     @private.get("/usage")

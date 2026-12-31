@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import Field, PositiveInt
 
-from gateway.domain.contracts import Fault, Name, Strict
+from gateway.domain.contracts import Fault, Name, Strict, estimate_input, token_budget
 
 
 class Client(Strict):
@@ -111,7 +111,7 @@ def validate(reg, clients, env, mode, allow, confirmed):
     return keys
 
 
-def plan(reg, client, req, rng, ready, secrets, skips):
+def plan(reg, client, req, rng, ready, secrets, skips, counter=estimate_input):
     o = req.gateway_options
     if (o.timeout_ms or 0) > reg.deadline:
         raise Fault(422, "timeout_ms")
@@ -121,7 +121,8 @@ def plan(reg, client, req, rng, ready, secrets, skips):
             raise Fault(404, "unknown_alias")
         if name not in client.aliases:
             raise Fault(403, "forbidden")
-    features, size = req.needs()
+    features, material = req.needs(), req.input_material()
+    overflow = False
     seen: set[tuple[str, str, str]] = set()
     result = []
     incompatible = False
@@ -133,13 +134,14 @@ def plan(reg, client, req, rng, ready, secrets, skips):
             identity = t.endpoint, t.model, secrets[t.credential]
             if not t.active or t.id not in ready:
                 reason = "unavailable"
-            elif (
-                (o.require_local_processing and not t.local)
-                or features.difference(t.caps)
-                or size > t.context
+            elif (o.require_local_processing and not t.local) or features.difference(
+                t.caps
             ):
                 incompatible = True
                 reason = "incompatible"
+            elif token_budget(t, req, material, counter) > t.context:
+                overflow = True
+                reason = "context_length_exceeded"
             elif identity in seen or any(
                 (v.endpoint, v.model, secrets[v.credential]) == identity for v in group
             ):
@@ -155,6 +157,8 @@ def plan(reg, client, req, rng, ready, secrets, skips):
         seen.update((v.endpoint, v.model, secrets[v.credential]) for v in group)
         result.extend(group)
     if not result:
+        if overflow:
+            raise Fault(400, "context_length_exceeded")
         raise Fault(400, "incompatible") if incompatible else Fault(503, "unavailable")
     counts = {"failover": reg.failovers, "fallback": reg.fallbacks}
     yield result[0], "initial"

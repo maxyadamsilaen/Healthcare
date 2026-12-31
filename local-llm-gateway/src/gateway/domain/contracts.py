@@ -160,9 +160,29 @@ class Request(Strict):
             features.add("tools")
         if self.response_format:
             features.add(self.response_format.type)
-        return features, len(
-            json.dumps(self.payload(), ensure_ascii=False).encode()
-        ) + (self.max_tokens or 0)
+        return features
+
+    def input_material(self):
+        payload = self.payload()
+        return json.dumps(
+            {
+                k: payload[k]
+                for k in ("messages", "tools", "tool_choice", "response_format")
+                if k in payload
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+
+def estimate_input(target, request, material):
+    """Local approximation, deliberately independent of HTTP serialization."""
+    return (len(material.encode()) + 2) // 3 + 8 * len(request.messages) + 8
+
+
+def token_budget(target, request, material, counter=estimate_input):
+    inputs = counter(target, request, material)
+    return inputs + (inputs + 9) // 10 + 32 + (request.max_tokens or 256)
 
 
 class Fault(Exception):

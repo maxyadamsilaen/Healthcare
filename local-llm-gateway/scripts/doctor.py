@@ -35,10 +35,12 @@ try:
 except OSError:
     names = []
 print("Ollama", names)
-if "ollama" in sys.argv:
+if "ollama" in sys.argv or "fast" in sys.argv:
     import yaml
 
     for t in yaml.safe_load(open("config/models.ollama.yaml"))["targets"]:
+        if "fast" in sys.argv and t["id"] != "small":
+            continue
         name = t["model"]
         if name not in names or "cloud" in name.lower():
             sys.exit("Missing local " + name)

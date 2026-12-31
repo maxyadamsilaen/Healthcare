@@ -52,7 +52,7 @@ client.chat.completions.create(**payload, extra_body={"gateway_options": {"fallb
 | Field | Aturan |
 |---|---|
 | model, messages | Wajib, alias persis dan 1–128 pesan system/user/assistant/tool. JSON total maksimal 262144 byte. Content teks, boleh null pada assistant dengan tool_calls. |
-| temperature, max_tokens | 0–2, 1–32768. Tanpa nilai memakai default provider. Konteks diperiksa secara konservatif dengan byte JSON dan batas output yang diminta. |
+| temperature, max_tokens | 0–2, 1–32768. Tanpa nilai memakai default provider. Perkiraan token input ditambah margin dan reservasi output dibandingkan dengan konteks masing-masing target. Lihat README. |
 | tools, tool_choice | Maksimal 32 fungsi, schema objek draft 2020-12. auto, none, required atau objek function bernama. Capability wajib juga untuk riwayat tool. |
 | response_format | json_object atau json_schema. Provider mengerjakan format. Periksa ulang hasil di client. Fixture hanya mensimulasikan objek sederhana dengan nilai string. |
 | stream, stream_options.include_usage | Default false. Opsi hanya saat stream. Usage dapat kosong. Metadata akhir memakai choices kosong. |

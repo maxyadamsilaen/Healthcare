@@ -143,25 +143,31 @@ class Adapter:
             if not t.active:
                 continue
             url = self.urls[t.endpoint]
-            if t.provider == "mock":
-                if not (await self.http.get(url + "/models")).is_success:
-                    continue
-            if t.provider == "ollama":
-                response = await self.http.post(
-                    url[:-3] + "/api/show", json={"model": t.model}
-                )
-                if not response.is_success:
-                    continue
-                info = response.json()
-                if (
-                    info.get("remote_model")
-                    or info.get("remote_host")
-                    or not {
-                        "completion",
-                        *({"tools"} if "tools" in t.caps else set()),
-                    }.issubset(info.get("capabilities", []))
-                ):
-                    continue
+            try:
+                if t.provider == "mock":
+                    res = await self.http.get(url + "/models", timeout=1.5)
+                    if not res.is_success or not any(
+                        m.get("id") == t.model for m in res.json()["data"]
+                    ):
+                        continue
+                if t.provider == "ollama":
+                    res = await self.http.post(
+                        url[:-3] + "/api/show", json={"model": t.model}, timeout=1.5
+                    )
+                    if not res.is_success:
+                        continue
+                    info = res.json()
+                    required = {"completion"} | (
+                        {"tools"} if "tools" in t.caps else set()
+                    )
+                    if (
+                        info.get("remote_host")
+                        or info.get("remote_model")
+                        or not required.issubset(info["capabilities"])
+                    ):
+                        continue
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+                continue
             ready.add(t.id)
         return ready
 

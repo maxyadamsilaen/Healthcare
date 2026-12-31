@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
-from gateway.domain.contracts import Fault
+from gateway.domain.contracts import Fault, estimate_input
 from gateway.domain.policy import Target, plan
 
 
@@ -44,7 +44,16 @@ def account(row, usage, t):
 
 class Engine:
     def __init__(
-        self, reg, mode, provider: Provider, logger, secrets, clock, rng, sleep
+        self,
+        reg,
+        mode,
+        provider: Provider,
+        logger,
+        secrets,
+        clock,
+        rng,
+        sleep,
+        counter=estimate_input,
     ):
         (
             self.reg,
@@ -56,7 +65,9 @@ class Engine:
             self.rng,
             self.sleep,
         ) = reg, mode, provider, logger, secrets, clock, rng, sleep
-        self.ready = {t.id for t in reg.targets}
+        self.ready: set[str] = set()
+        self.counter = counter
+        self.refresh: Any = None
         self.slots = asyncio.Semaphore(reg.slots)
         self.used: dict[str, int] = {}
 
@@ -160,17 +171,34 @@ class Run:
 
     async def attempts(self):
         e, r, o = self.e, self.row, self.req.gateway_options
-        candidates = list(
-            plan(e.reg, self.client, self.req, e.rng, e.ready, e.secrets, r["skips"])
-        )
         last = Fault(429, "quota")
         async with asyncio.timeout(self.end - e.clock()):
             await e.slots.acquire()
         self.held = True
+        if e.refresh:
+            async with asyncio.timeout(self.end - e.clock()):
+                await e.refresh()
+        candidates = list(
+            plan(
+                e.reg,
+                self.client,
+                self.req,
+                e.rng,
+                e.ready,
+                e.secrets,
+                r["skips"],
+                e.counter,
+            )
+        )
         for t, kind in candidates:
             for retry in range(o.retry + 1):
                 if e.clock() >= self.end:
                     raise Fault(504, "deadline")
+                if e.refresh and r["attempts"]:
+                    async with asyncio.timeout(self.end - e.clock()):
+                        await e.refresh()
+                    if t.id not in e.ready:
+                        break
                 if t.quota and e.used.get(t.id, 0) >= t.quota:
                     r["skips"][t.id] = "quota"
                     break
@@ -223,7 +251,8 @@ class Run:
                 if delay >= self.end - e.clock():
                     raise Fault(504, "deadline")
                 if delay and (retry < o.retry or t != candidates[-1][0]):
-                    await e.sleep(delay)
+                    async with asyncio.timeout(self.end - e.clock()):
+                        await e.sleep(delay)
         raise last
 
     async def chunks(self, first):

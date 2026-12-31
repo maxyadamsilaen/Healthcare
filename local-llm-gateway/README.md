@@ -52,3 +52,17 @@ models.cloud_free.example.yaml memerlukan MODE=cloud_free, ALLOW_CLOUD=true, GRO
 Rujukan [LiteLLM](https://docs.litellm.ai/docs/providers/openai_compatible), [dbmate](https://github.com/amacneil/dbmate), [Ollama](https://ollama.com/library/qwen3), [Groq](https://console.groq.com/docs/rate-limits), [OpenRouter](https://openrouter.ai/docs/guides/routing/model-variants/free).
 
 Untuk laporan live terpisah, jalankan `make test-live` hanya setelah mode Ollama siap. Tes ini memakai model lokal dan menulis reports/live.xml. Suite wajib tidak memilih tests/live.
+
+## Profil satu model dan integrasi lokal
+
+`make serve-ollama-fast` menjalankan migrasi dan satu Gateway Ollama pada 8000. Profil server fast mengaktifkan hanya small (gemma3:4b di YAML), menjaga referensi alias lain, dan membatasi deadline sampai 45.000 ms. Tidak ada inferensi saat startup. chat-smart tidak ditampilkan karena large tidak aktif. Gunakan `make demo-ollama` untuk profil dua model lama atau `make demo` untuk kembali offline. Perintah ini mengelola proses demo milik proyek. Untuk menghindari port demo yang sedang dipakai, `make serve-test-offline` memakai testdb, port Gateway 18000 dan fixture 18111. Hentikan dengan `make stop-test-offline` sebelum `make verify`. Jangan reset database saat tes lain aktif.
+
+### Readiness
+
+Target awal kosong. GET /health hanya memeriksa proses. GET /health/readiness meminta pemeriksaan DB dan provider baru, tanpa inferensi. Pemeriksaan yang tumpang tindih berbagi satu hasil lewat lock dan nomor generasi. GET /v1/models dan routing memakai snapshot maksimal lima detik lalu memperbaruinya sebelum memakai target. Periksa alias melalui key sendiri karena readiness global cukup dengan satu deployment sehat. Gagal global mengosongkan hasil dan memberi 503. Error satu target hanya mengeluarkan target itu. Coba readiness lagi setelah dependency pulih.
+
+### Kapasitas
+
+Guard membatasi request sampai 262144 byte HTTP, termasuk transfer tanpa Content-Length. HTTP 422 body_limit berbeda dari HTTP 400 context_length_exceeded. Untuk setiap kandidat, estimasi lokal mengambil panjang UTF-8 JSON ringkas dari messages, tools, tool_choice dan response_format termasuk schema sekali. Bagi tiga dan bulatkan ke atas, tambah delapan token per pesan serta delapan token pembingkai. Margin tambahan 10% dibulatkan ke atas ditambah 32 token. Reservasi keluaran memakai max_tokens atau 256 bila tidak ada. Jumlah ini harus muat di context kandidat (4096 untuk Gemma pada lab). Periksa konteks Ollama saat memuat model dengan ollama ps. Ini perkiraan tanpa unduhan tokenizer. Bahasa, karakter khusus dan template model dapat mengubah jumlah aktual. Tidak ada pemotongan. Caller perlu membatasi output bila ingin batas eksplisit.
+
+Fixture json_schema membuat nilai deterministik dan memeriksa Draft 2020-12. Mendukung objek, properti wajib, array homogen, minItems dan maxItems, tipe primitif, kombinasi tipe dengan pilihan pertama, dan enum primitif. Maksimal kedalaman 12, 16 item per array, 256 simpul hasil dan 32768 byte. Fitur lain termasuk referensi ditolak. Hanya untuk verifikasi struktur dengan simulated=true.

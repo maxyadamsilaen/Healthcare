@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from gateway.domain.contracts import Request as Body
+from tests.fixtures.sample import example
 
 
 def fixture(record=False):
@@ -42,11 +43,14 @@ def fixture(record=False):
         text = "Contoh 🌏 " + body.model
         if body.response_format:
             template = body.response_format.json_schema
-            text = json.dumps(
-                {k: "demo" for k in template.definition.get("properties", {})}
-                if template
-                else {"value": "demo"}
-            )
+            try:
+                text = (
+                    example(template.definition)
+                    if template
+                    else json.dumps({"value": "demo"})
+                )
+            except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+                return JSONResponse({"error": {"message": "unsupported schema"}}, 400)
         tool = body.tools and body.tool_choice != "none"
         call = (
             dict(

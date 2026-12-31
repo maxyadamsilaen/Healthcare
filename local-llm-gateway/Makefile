@@ -16,6 +16,11 @@ compare trace:
 	@$(RUN) $@
 demo-clients:
 	@$(RUN) clients
+.PHONY: serve-ollama-fast
+serve-ollama-fast: bootstrap
+	@$(PY) scripts/doctor.py fast
+	@sh scripts/db.sh db
+	@PROFILE=fast sh scripts/service.sh ollama
 demo-ollama: bootstrap
 	@$(PY) scripts/doctor.py ollama
 	@sh scripts/db.sh db
@@ -46,3 +51,8 @@ down:
 .PHONY: test-live
 test-live:
 	@sh scripts/live.sh
+.PHONY: serve-test-offline stop-test-offline
+serve-test-offline: testdb
+	@ISOLATED_LAB=1 sh scripts/service.sh offline
+stop-test-offline:
+	@ISOLATED_LAB=1 sh scripts/service.sh down

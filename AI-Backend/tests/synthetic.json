@@ -1,0 +1,7 @@
+[
+ {"id":"demo-a","language":"de","text":"Trockener Husten seit drei Tagen. Fieber wird verneint. Ibuprofen 400mg bei Bedarf erwähnt, aktuelle Anwendung offen. Viel trinken. Erneut vorstellen bei Fieber > 38.5 C."},
+ {"id":"demo-b","language":"de-DE","text":"Ramipril 5mg wird regelmäßig eingenommen. Amlodipin 5mg vor zwei Wochen wegen Knöchelödemen selbst abgesetzt. Eine Kombination mit HCT 12.5mg wurde lediglich besprochen."},
+ {"id":"demo-c","language":"de-AT","text":"Angehöriger berichtet vom Sturz mit Spitalsaufenthalt letzte Woche. Entlassungsbericht steht aus. Keine neuen Arzneien bekannt. Nachkontrolle am kommenden Dienstag."},
+ {"id":"demo-d","language":"de-CH","text":"Penicillinallergie vermutet nach früherem Ausschlag, nicht bestätigt. Fosfomycin 3g als Einmaldosis verordnet. Kontrolle nur wenn die Beschwerden anhalten."},
+ {"id":"demo-e","language":"de","text":"Schlecht lesbarer Eintrag: Metf... 1000? Pause vor KM-CT 14.05.? Dosis und Termin bei der Praxis erfragen."}
+]

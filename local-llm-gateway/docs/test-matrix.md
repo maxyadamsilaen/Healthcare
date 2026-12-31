@@ -20,3 +20,16 @@ Nama relatif terhadap tests/. Jalankan dengan pytest melalui Makefile. Akses HTT
 | unit/test_rules.py | test_stream_boundaries, test_deadline_and_priority, test_duplicate_principal | Timeout antrean dan iterator, variasi bahasa, tie-break dengan seed, duplikasi identitas |
 | integration/test_io.py | test_trace_sql, test_probe_failure | SQL dengan parameter, isolasi dan kegagalan readiness |
 | live/test_local.py | test_local | Opt-in lewat make test-live pada Gateway mode Ollama |
+
+## Regresi integrasi
+
+| File | Tes | Bukti |
+|---|---|---|
+| unit/test_regression.py | test_nested_fixture, test_sample_types, test_sample_limits | Contoh bertingkat, enum, dua alternatif nullable, array kosong, batas dan referensi terlarang |
+| unit/test_regression.py | test_bytes_not_tokens, test_boundary_and_fallback, test_too_long, test_default_reserve | Unicode, byte terpisah dari estimasi, counter deterministik, tepat muat dan satu token berlebih, tools dan alternatif |
+| unit/test_regression.py | test_start_empty, test_fast_profile, test_server_profile | Status awal kosong, hanya small tersedia di profil fast, pemilihan di server |
+| integration/test_readiness.py | test_actual_schema, test_chunked_limit | Payload HTTP aktual LiteLLM dan limit saat transfer bertahap |
+| integration/test_readiness.py | test_unready_and_recovery, test_coalescing, test_fast_only, test_failed_initial_probe_then_restore | Hanya large, kegagalan DB, timeout, respons rusak, dua probe, pemulihan startup dan tanpa restart |
+| integration/test_readiness.py | test_disconnect_before_reply | Putus sebelum respons membatalkan pekerjaan dan tercatat di audit |
+
+Pemeriksaan test_default_reserve membandingkan reservasi default dengan max_tokens eksplisit. Laporan terbaru termasuk jumlah dan coverage ada di [verifikasi integrasi](../../AI-Backend/docs/verification.md).
