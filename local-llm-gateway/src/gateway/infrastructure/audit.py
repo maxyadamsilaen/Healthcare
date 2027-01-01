@@ -18,6 +18,7 @@ COLUMNS = [
     "deployment",
     "version",
     "mode",
+    "provider",
     "simulated",
     "started",
     "duration",
@@ -106,9 +107,13 @@ class Repository:
             raise Fault(404, "not_found")
         result = dict(rows[0])
         result.pop("attempt")
-        return result | {
-            "attempts": [json.loads(r["attempt"]) for r in rows if r["attempt"]]
-        }
+        attempts = [json.loads(r["attempt"]) for r in rows if r["attempt"]]
+        return result | dict(
+            attempts=attempts,
+            attempt_count=len(attempts),
+            retry=sum(a["kind"] == "retry" for a in attempts),
+            fallback=any(a["kind"] in ("fallback", "failover") for a in attempts),
+        )
 
 
 class Audit:

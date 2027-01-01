@@ -34,6 +34,8 @@ def test_controls():
     equivalent[3]["medications"][0]["dose"] = "3 g als Einmaldosis"
     equivalent[4]["medications"][0]["name"] = "Metf…"
     assert evaluate(equivalent)["status"] == "PASS"
+    equivalent[3]["allergies_or_warnings"] = ["Penicillinallergie nicht gesichert"]
+    assert evaluate(equivalent)["status"] == "PASS"
 
 
 def test_empty_and_incomplete():
@@ -55,6 +57,27 @@ def test_empty_and_incomplete():
 @pytest.mark.parametrize(
     "fact,path,change",
     [
+        ("b.proposal", ("uncertainty_flags", 0), "HCT nicht besprochen"),
+        (
+            "c.source",
+            ("uncertainty_flags", 0),
+            "Angehöriger berichtet Sturz ohne Spitalsaufenthalt letzte Woche",
+        ),
+        (
+            "d.conditional",
+            ("follow_up_actions", 0),
+            "Kontrolle bei anhaltenden Beschwerden verboten",
+        ),
+        (
+            "a.unsupported_symptoms",
+            ("symptoms",),
+            [*RESULTS[0]["symptoms"], "Kopfschmerz"],
+        ),
+        (
+            "d.unsupported_allergies_or_warnings",
+            ("allergies_or_warnings",),
+            [*RESULTS[3]["allergies_or_warnings"], "Latexallergie"],
+        ),
         ("a.denial", ("uncertainty_flags", 1), None),
         (
             "d.conditional",
@@ -143,3 +166,12 @@ def test_one_change(fact, path, change):
         ClinicalNoteResult.model_validate(value)
     report = evaluate(values)
     assert report["status"] == "FAIL" and fact in report["critical_failures"]
+
+
+@pytest.mark.parametrize("value", [1, 1.0, False, "true", None])
+def test_boolean_control(value):
+    from scripts.quality import boolean_control
+
+    assert not boolean_control({"ok": value})
+    assert boolean_control({"ok": True})
+    assert not boolean_control({"ok": True, "extra": False})

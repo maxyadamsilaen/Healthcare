@@ -12,8 +12,8 @@ async def test_minimal(lab):
     assert len(lab.m.calls) == 1
     headers, body = lab.m.calls[0]
     assert (
-        headers["authorization"] == "Bearer MOCK_A"
-        and body["model"] == "synthetic-small"
+        headers["authorization"] == "Bearer test-GEMINI_API_KEY"
+        and body["model"] == "gemini-3.5-flash-lite"
     )
     assert body["messages"] == MIN["messages"] and "gateway_options" not in body
     assert {m.id for m in (await lab.sdk.models.list()).data} == {
@@ -31,9 +31,9 @@ async def test_sse(repeat, lab):
         client_request_id="demo-call-001",
         caller_app="sample-client",
         caller_feature="stream-test",
-        fallback_strategy="auto",
-        require_local_processing=True,
-        retry=1,
+        fallback_strategy="none",
+        require_local_processing=False,
+        retry=0,
         timeout_ms=30000,
         labels={"purpose": "demo"},
     )
@@ -53,7 +53,7 @@ async def test_sse(repeat, lab):
     )
     assert (
         "".join(choice.delta.content or "" for c in chunks for choice in c.choices)
-        == "Contoh 🌏 synthetic-small"
+        == "Contoh 🌏 gemini-3.5-flash-lite"
     )
     assert [c.usage.total_tokens for c in chunks if c.usage] == [12000]
     assert "gateway_options" not in lab.m.calls[0][1]
@@ -124,7 +124,7 @@ async def test_auth(lab, caplog):
     import openai
 
     async with httpx.AsyncClient(trust_env=False) as http:
-        assert (await http.get(lab.url[:-3] + "/health")).json()["mode"] == "offline"
+        assert (await http.get(lab.url[:-3] + "/health")).json()["mode"] == "gemini"
         assert (await http.get(lab.url[:-3] + "/health/readiness")).status_code == 200
         assert (await http.get(lab.url + "/models")).status_code == 401
     lab.sdk.api_key = "SENTINEL"

@@ -6,5 +6,14 @@ os.umask(0o077)
 if not Path(".env").exists():
     with open(".env", "x") as f:
         for line in Path(".env.example").read_text().splitlines():
-            print(line + secrets.token_hex(24), file=f)
-Path(".env").chmod(0o600)
+            name = line.partition("=")[0]
+            if name in {
+                "CLIENT_A_KEY",
+                "CLIENT_B_KEY",
+                "DB_PASSWORD",
+                "RUNTIME_PASSWORD",
+                "TEST_PASSWORD",
+                "TEST_RUNTIME",
+            }:
+                line += secrets.token_hex(24)
+            print(line, file=f)

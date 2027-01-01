@@ -20,9 +20,9 @@ def secrets_file():
 
 
 def profile(mode):
-    if mode not in ("offline", "ollama"):
+    if mode not in ("test", "gemini", "openai"):
         raise ValueError()
-    return "_test" if mode == "offline" else ""
+    return "_test" if mode == "test" else ""
 
 
 def runtime(mode):
@@ -146,9 +146,11 @@ async def migrate(mode):
 
     cfg = Settings(
         _env_file=None,
-        llm_expected_gateway_mode=mode,
+        llm_expected_gateway_mode="gemini" if mode == "test" else mode,
+        llm_require_local_processing=False,
         **{k.lower(): value for k, value in runtime(mode).items()},
     )
+    cfg._test_database = mode == "test"
     async with Repository(cfg) as repo:
         await repo.find()
     print(name, "ready")
@@ -170,7 +172,7 @@ async def inspect_rows(mode, keys, expected=None, *, caller):
     )
     try:
         return await db.fetch(
-            "SELECT operation_id, result_id, simulated, attempt_count, gateway_request_id, result=$2::jsonb AS matches FROM clinical.extraction_results WHERE operation_id=ANY($1::uuid[]) AND principal_id=$3",
+            "SELECT operation_id, result_id,provider,model, simulated, attempt_count, gateway_request_id, result=$2::jsonb AS matches FROM clinical.extraction_results WHERE operation_id=ANY($1::uuid[]) AND principal_id=$3",
             keys,
             expected,
             principal,

@@ -34,17 +34,7 @@ def start():
     cfg = dotenv_values(env, interpolate=False)
     gateway = os.getenv("LLM_GATEWAY_API_KEY") or cfg.get("LLM_GATEWAY_API_KEY")
     if not gateway:
-        with open("../local-llm-gateway/.env") as src:
-            gateway = next(
-                (
-                    line.partition("=")[2].strip()
-                    for line in src
-                    if line.startswith("CLIENT_A_KEY=")
-                ),
-                None,
-            )
-    if not gateway:
-        raise SystemExit("Missing Gateway key")
+        raise SystemExit("Set LLM_GATEWAY_API_KEY to the internal client credential")
     run.mkdir(exist_ok=True, mode=0o700)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", port))
@@ -63,8 +53,19 @@ def start():
         or k.startswith("LLM_")
     }
     mode = child_env.get("LLM_EXPECTED_GATEWAY_MODE") or cfg.get(
-        "LLM_EXPECTED_GATEWAY_MODE", "offline"
+        "LLM_EXPECTED_GATEWAY_MODE", "gemini"
     )
+    if (
+        mode not in ("gemini", "openai")
+        or child_env.get(
+            "LLM_REQUIRE_LOCAL_PROCESSING",
+            cfg.get("LLM_REQUIRE_LOCAL_PROCESSING", "false"),
+        ).lower()
+        != "false"
+    ):
+        raise SystemExit(
+            "Migrate LLM_EXPECTED_GATEWAY_MODE and remove local-only flags before cloud use"
+        )
     child_env.update(runtime(mode))
     child_env.update(PYTHONPATH="src", LLM_GATEWAY_API_KEY=gateway)
     with pid.with_suffix(".log").open("a") as log:
@@ -141,7 +142,7 @@ def stop():
 
 def doctor():
     print(sys.version.split()[0])
-    for service_port in (8000, port, 11434, 55434):
+    for service_port in (8000, port, int(os.getenv("RESULTS_PORT", "55434"))):
         with socket.socket() as sock:
             print(
                 service_port,

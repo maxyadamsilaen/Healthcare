@@ -1,7 +1,9 @@
 import re
 
-from pydantic import Field, SecretStr
+from pydantic import Field, PrivateAttr, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MODELS = {"gemini": "gemini-3.5-flash-lite", "openai": "gpt-6-luna"}
 
 
 class Settings(BaseSettings):
@@ -11,8 +13,9 @@ class Settings(BaseSettings):
     ai_backend_api_key: SecretStr = SecretStr("")
     llm_gateway_api_key: SecretStr = SecretStr("")
     llm_gateway_base_url: str = "http://127.0.0.1:8000/v1"
-    llm_expected_gateway_mode: str = "offline"
-    llm_require_local_processing: bool = True
+    llm_expected_gateway_mode: str = "gemini"
+    _test_database: bool = PrivateAttr(False)
+    llm_require_local_processing: bool = False
     llm_model: str = "chat-fast"
     llm_response_format: str = "json_schema"
     llm_max_tokens: int = 512
@@ -34,8 +37,8 @@ class Settings(BaseSettings):
         return bool(
             origin
             and 0 < int(origin[1]) < 65536
-            and self.llm_require_local_processing
-            and self.llm_expected_gateway_mode in ("offline", "ollama")
+            and not self.llm_require_local_processing
+            and self.llm_expected_gateway_mode in MODELS
         )
 
     @property
@@ -59,4 +62,8 @@ class Settings(BaseSettings):
 
     @property
     def simulated(self):
-        return self.llm_expected_gateway_mode == "offline"
+        return self._test_database
+
+    @property
+    def vendor_model(self):
+        return MODELS[self.llm_expected_gateway_mode]

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from strands import Agent
 
 from clinical import agent
-from clinical.agent import EXTRACT, SAVE, Router, Simulation
+from clinical.agent import EXTRACT, SAVE, Router
 from clinical.config import Settings
 from clinical.extraction import Operation
 from clinical.models import ClinicalNoteIn
@@ -25,6 +25,7 @@ from tests.support import (
     NOTE,
     NOTES,
     RESULTS,
+    Simulation,
     Stub,
     envelope,
     harness,
@@ -46,7 +47,7 @@ class Decisions(Stub):
 
     async def respond(self, req):
         data = json.loads(req.content)
-        body = envelope()
+        body = envelope(mode=self.mode)
         self.ids.append(body["gateway_metadata"]["request_id"])
         if data["gateway_options"]["caller_feature"] == "agent_routing":
             context = json.loads(data["messages"][1]["content"])
@@ -68,7 +69,7 @@ class Decisions(Stub):
 
 async def rows(r):
     return await inspect_rows(
-        "offline", [UUID(r.headers["x-operation-id"])], caller="CALLER_SENTINEL"
+        "test", [UUID(r.headers["x-operation-id"])], caller="CALLER_SENTINEL"
     )
 
 
@@ -156,7 +157,7 @@ async def test_loop(n, limit, ok, monkeypatch, caplog):
         assert (
             opts["retry"] == 0
             and opts["fallback_strategy"] == "none"
-            and opts["require_local_processing"] is True
+            and opts["require_local_processing"] is False
         )
         assert (
             data["stream"] is False
@@ -277,6 +278,10 @@ def test_snapshot():
     "patch",
     [
         {"deployment": "c"},
+        {"provider": "openai"},
+        {"provider": "unknown"},
+        {"simulated": 1.0},
+        {"model": "gemini-3.5-flash-lite-other"},
         {"trace": "bad"},
         {"model": "gemma3:4b"},
         {"attempts": True},
@@ -345,7 +350,7 @@ async def test_batch():
         ]
         assert len(stub.extracts) == 17 and len(stub.routes) == 17
         db = await inspect_rows(
-            "offline",
+            "test",
             [UUID(r.headers["x-operation-id"]) for r in replies],
             caller="CALLER_SENTINEL",
         )

@@ -73,7 +73,7 @@ def test_invalid_output(bad):
         ClinicalNoteResult.model_validate(bad)
     with pytest.raises(Failure):
         ids = Correlation.fresh()
-        parse(envelope(bad, trace=ids.trace), ids, "offline")
+        parse(envelope(bad, trace=ids.trace, simulated=False), ids, "gemini")
 
 
 @pytest.mark.parametrize(
@@ -190,8 +190,8 @@ async def test_payload(note):
             caller_feature="metadata_extraction",
             client_trace_id=res.headers["x-trace-id"],
             client_request_id=res.headers["x-request-id"],
-            timeout_ms=25000,
-            require_local_processing=True,
+            timeout_ms=45000,
+            require_local_processing=False,
             retry=0,
             fallback_strategy="none",
         )
@@ -229,6 +229,7 @@ async def test_fake_clock():
 
     for ticks, code in [([1], 429), ([0, 1.5], 504), ([0, 0, 0, 0, 3], 504)]:
         stub = Stub()
+        stub.simulated = False
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(stub.handle)
         ) as client:

@@ -24,7 +24,7 @@ def key():
     return {"Idempotency-Key": str(uuid4())}
 
 
-async def test_restart_offline():
+async def test_restart_gateway_down():
     stub = Decisions(["{", RESULTS[1]])
     headers = key()
     async with harness(stub, router=Router) as (c, _):
@@ -97,10 +97,10 @@ def snapshot(repo):
         1,
         uuid4(),
         uuid4(),
-        "synthetic-small",
+        "gemini-3.5-flash-lite",
         datetime.now(UTC),
         uuid4(),
-        "offline",
+        "gemini",
     )
 
 
@@ -126,7 +126,7 @@ async def test_db_race_and_privileges():
         assert (
             len(
                 await inspect_rows(
-                    "offline", [s.owner.operation], caller="CALLER_SENTINEL"
+                    "test", [s.owner.operation], caller="CALLER_SENTINEL"
                 )
             )
             == 1
@@ -189,7 +189,7 @@ async def test_db_race_and_privileges():
                         bad.trace,
                         bad.gateway,
                         bad.model,
-                        "offline",
+                        "gemini",
                         True,
                         bad.validated,
                     )
@@ -263,7 +263,7 @@ async def test_rollback_and_cancel(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not await inspect_rows(
-            "offline", [UUID(headers["Idempotency-Key"])], caller="CALLER_SENTINEL"
+            "test", [UUID(headers["Idempotency-Key"])], caller="CALLER_SENTINEL"
         )
         assert len(stub.posts) == 1 and app.state.extractor.capacity == 2
         assert repo.pool.get_idle_size() == repo.pool.get_size()
@@ -353,6 +353,8 @@ def test_client_no_false_success(capsys):
                         "x-result-id": str(uuid4()),
                         "x-operation-id": req.headers["idempotency-key"],
                         "x-simulated": "true",
+                        "x-provider": "gemini",
+                        "x-provider-model": "gemini-3.5-flash-lite",
                         "x-trace-id": str(uuid4()),
                         "x-gateway-request-id": str(uuid4()),
                         "x-extraction-attempts": "1",
@@ -401,7 +403,7 @@ async def test_different_principals_and_display_id(caplog):
     assert "SENTINEL" not in caplog.text + str(first.headers)
     assert len(await rows(first)) == 1
     own = await inspect_rows(
-        "offline", [UUID(headers["Idempotency-Key"])], caller="OTHER_SENTINEL"
+        "test", [UUID(headers["Idempotency-Key"])], caller="OTHER_SENTINEL"
     )
     assert len(own) == 1 and str(own[0]["result_id"]) == third.headers["x-result-id"]
 
@@ -449,7 +451,8 @@ async def test_upgrade_populated_schema():
         rid = uuid4()
         gateway = uuid4()
         await db.fetchrow(
-            WRITE.replace("clinical.", schema + "."),
+            WRITE.replace("clinical.", schema + ".").split(" RETURNING")[0]
+            + " RETURNING result_id",
             rid,
             owner.principal,
             owner.operation,
@@ -472,6 +475,13 @@ async def test_upgrade_populated_schema():
                 owner.operation,
             )
         ) == ("SAVED", 3, None, None)
+        third = (
+            Path("migrations/003_cloud_origin.sql")
+            .read_text()
+            .replace("clinical.", schema + ".")
+        )
+        async with db.transaction():
+            await db.execute(third)
         stored = checked(
             await db.fetchrow(
                 READ.replace("clinical.", schema + "."),
@@ -486,6 +496,11 @@ async def test_upgrade_populated_schema():
             and stored.gateway == gateway
         )
         assert stored.result().model_dump() == RESULTS[0]
+        assert (
+            stored.provider == "offline"
+            and stored.simulated
+            and stored.model == "synthetic-small"
+        )
     finally:
         await tx.rollback()
         await db.close()

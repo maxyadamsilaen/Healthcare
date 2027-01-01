@@ -9,9 +9,13 @@ from pathlib import Path
 from clinical.models import ClinicalNoteResult
 
 REFERENCE = json.loads(
-    (Path(__file__).resolve().parents[1] / "tests/facts-v1.json").read_text()
+    (Path(__file__).resolve().parents[1] / "tests/facts-v2.json").read_text()
 )
 BAD = {"missing", "contradiction", "unsupported"}
+
+
+def boolean_control(value):
+    return isinstance(value, dict) and set(value) == {"ok"} and value["ok"] is True
 
 
 def norm(value):
@@ -31,6 +35,17 @@ def match(rule, record):
         return "unassessable", "sample_missing"
     items = [item for field in rule["field"].split("|") for item in record[field]]
     patterns = rule["patterns"]
+    if rule.get("unsupported_text"):
+        if any(
+            not re.search(patterns[0], norm(t))
+            or re.search(
+                r"kopfschmerz|schwindel|latex|erdnuss|sulfonamid|pollen|nussallerg|atemnot",
+                norm(t),
+            )
+            for t in items
+        ):
+            return "unsupported", "unexpected_fact"
+        return "matched", "none_added"
     if rule.get("unsupported"):
         seen = set()
         for med in items:

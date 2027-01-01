@@ -55,12 +55,19 @@ class Gateway:
         if not self.cfg.valid:
             raise Failure(503, "gateway_configuration_error")
         async with asyncio.timeout(4):
-            if (await self.send("/health")).get(
-                "mode"
-            ) != self.cfg.llm_expected_gateway_mode:
-                raise Failure(503, "local_processing_required")
-            if (await self.send("/health/readiness")).get("ready") is not True:
-                raise Failure(503, "gateway_unavailable")
+            mode = self.cfg.llm_expected_gateway_mode
+            for path in ("/health", "/health/readiness"):
+                info = await self.send(path)
+                if (
+                    info.get("mode") != mode
+                    or info.get("provider") != mode
+                    or info.get("model") != self.cfg.vendor_model
+                    or info.get("processing") != "cloud"
+                    or info.get("simulated") is not self.cfg.simulated
+                ):
+                    raise Failure(503, "gateway_configuration_error")
+                if path.endswith("readiness") and info.get("ready") is not True:
+                    raise Failure(503, "gateway_unavailable")
             models = (await self.send("/v1/models")).get("data")
             if not isinstance(models, list) or not any(
                 isinstance(m, dict) and m.get("id") == self.cfg.llm_model

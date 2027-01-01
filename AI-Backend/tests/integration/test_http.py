@@ -125,7 +125,7 @@ async def test_protocol():
         dict(llm_gateway_base_url="https://example.invalid/v1"),
         dict(llm_gateway_base_url="http://127.0.0.1:8000/v1/v1"),
         dict(llm_gateway_api_key=""),
-        dict(llm_require_local_processing=False),
+        dict(llm_require_local_processing=True),
         dict(llm_model="chat-auto"),
         dict(llm_expected_gateway_mode="cloud_free"),
         dict(llm_expected_gateway_mode="ollama"),
@@ -143,7 +143,13 @@ async def test_health_auth(caplog):
     async with harness(stub) as (c, _):
         assert (await c.get("/health")).json() == {"status": "ok"}
         assert (await c.get("/health/readiness")).json() == dict(
-            ready=True, local_only=True
+            ready=True,
+            local_only=False,
+            processing="cloud",
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            simulated=True,
+            access="not_probed",
         )
         c.headers.pop("authorization")
         for key in ("", "bad"):
@@ -174,9 +180,10 @@ async def test_health_auth(caplog):
     repo.claim.return_value = None
     repo.reserve.side_effect = lambda owner, ids: setattr(ids, "used", ids.used + 1)
     repo.save.side_effect = lambda s, *args: Stored(
-        uuid4(), s.document, s.gateway, s.attempts, "saved"
+        uuid4(), s.document, s.gateway, s.attempts, s.mode, s.model, False, "saved"
     )
-    stub.mode = "ollama"
+    stub.mode = "openai"
+    stub.simulated = False
 
     async def live(req):
         data = json.loads(req.content)
@@ -190,13 +197,16 @@ async def test_health_auth(caplog):
                         if state == "VALID"
                         else "metadata_extraction"
                     },
-                    mode="ollama",
+                    mode="openai",
+                    simulated=False,
                 ),
             )
-        return httpx.Response(200, json=envelope(mode="ollama"))
+        return httpx.Response(200, json=envelope(mode="openai", simulated=False))
 
     stub.response = live
-    async with harness(stub, repository=repo, llm_expected_gateway_mode="ollama") as (
+    async with harness(
+        stub, repository=repo, llm_expected_gateway_mode="openai", router=None
+    ) as (
         c,
         _,
     ):

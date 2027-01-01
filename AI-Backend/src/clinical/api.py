@@ -13,6 +13,7 @@ from fastapi.security import HTTPBearer
 from starlette.requests import ClientDisconnect
 
 from .config import Settings
+from .demo import permitted
 from .extraction import Extractor
 from .gateway import Gateway
 from .models import ClinicalNoteIn, ClinicalNoteResult
@@ -129,15 +130,6 @@ class Guard:
                     )
                 if ids.gateway:
                     headers.append((b"x-gateway-request-id", ids.gateway.encode()))
-                if extraction and message["status"] == 200:
-                    headers.append(
-                        (
-                            b"x-simulated",
-                            str(self.cfg.llm_expected_gateway_mode == "offline")
-                            .lower()
-                            .encode(),
-                        )
-                    )
             await send(message)
 
         try:
@@ -190,6 +182,7 @@ def create(
     test_slots=None,
     repository=None,
     router=None,
+    allow=permitted,
 ):
     cfg = settings or Settings()
 
@@ -213,6 +206,7 @@ def create(
                 repo,
                 test_slots or cfg.max_concurrent_extractions,
                 router,
+                allow,
             )
             yield
 
@@ -233,13 +227,29 @@ def create(
             await app.state.extractor.repo.find()
             await app.state.gateway.check()
         except (TimeoutError, Failure):
-            return JSONResponse(dict(ready=False, local_only=cfg.local), 503)
-        return dict(ready=True, local_only=True)
+            return JSONResponse(
+                dict(
+                    ready=False,
+                    local_only=False,
+                    processing="cloud",
+                    provider=cfg.llm_expected_gateway_mode if cfg.local else None,
+                ),
+                503,
+            )
+        return dict(
+            ready=True,
+            local_only=False,
+            processing="cloud",
+            provider=cfg.llm_expected_gateway_mode,
+            model=cfg.vendor_model,
+            simulated=cfg.simulated,
+            access="not_probed",
+        )
 
     @app.post(
         PATH,
         response_model=ClinicalNoteResult,
-        description="One German note. Automatically persist the first technically valid result. Simulation does not verify clinical facts.",
+        description="One German note. Automatically persist the first technically valid result. Cloud processing restricted to reviewed synthetic samples.",
         openapi_extra={
             "parameters": [
                 {
@@ -280,6 +290,8 @@ def create(
                             "type": "string",
                             "enum": ["saved", "already_saved"],
                         },
+                        "X-Provider": {"type": "string"},
+                        "X-Provider-Model": {"type": "string"},
                         "X-Simulated": {"type": "boolean"},
                         "Server-Timing": {"type": "string"},
                         "X-Action-Sources": {"type": "string"},
@@ -289,6 +301,7 @@ def create(
                     }.items()
                 }
             },
+            403: {"description": "Only reviewed synthetic samples permitted"},
             409: {"description": "Operation conflict"},
             429: {
                 "description": "Operation active or capacity exceeded. Respect Retry-After."
@@ -312,6 +325,9 @@ def create(
             result,
             headers={
                 "X-Save-Status": stored.status,
+                "X-Provider": stored.provider,
+                "X-Provider-Model": stored.model,
+                "X-Simulated": str(stored.simulated).lower(),
                 "X-Result-ID": str(stored.result_id),
                 "X-Saved-Attempts": str(stored.attempts),
                 "X-All-Empty": str(not any(result.values())).lower(),

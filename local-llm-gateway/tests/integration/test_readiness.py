@@ -30,13 +30,6 @@ async def test_unready_and_recovery(lab):
     s = lab.s
     probe = s.adapter.probe
     url = lab.url[:-3] + "/health/readiness"
-    s.adapter.probe = AsyncMock(return_value={"c"})
-    assert (await lab.a.get(url)).status_code == 200
-    assert [m["id"] for m in (await lab.a.get("/models")).json()["data"]] == [
-        "chat-auto",
-        "chat-smart",
-    ]
-    assert (await lab.a.post(PATH, json=MIN)).status_code == 503
     s.adapter.probe = AsyncMock(side_effect=TimeoutError())
     assert (await lab.a.get(url)).status_code == 503
     assert not s.engine.ready
@@ -69,7 +62,7 @@ async def test_coalescing(lab):
     async def probe(reg):
         start.set()
         await go.wait()
-        return {"a"}
+        return {"gemini"}
 
     s = lab.s
     s.adapter.probe = AsyncMock(side_effect=probe)
@@ -79,33 +72,6 @@ async def test_coalescing(lab):
     asyncio.get_running_loop().call_soon(go.set)
     assert await ready(app) and await first
     assert s.adapter.probe.await_count == 1
-
-
-async def test_fast_only(env):
-    import httpx
-
-    from gateway.infrastructure.sdk import Adapter
-    from gateway.infrastructure.settings import Settings
-
-    cfg = Settings(mode="ollama", profile="fast")
-    reg, _, sec = cfg.load()
-    seen = []
-
-    def reply(request):
-        seen.append(json.loads(request.content)["model"])
-        return (
-            httpx.Response(200, json={"capabilities": ["completion"]})
-            if len(seen) == 1
-            else httpx.Response(200, content=b"broken")
-        )
-
-    adapter = Adapter(cfg.urls(), sec, httpx.MockTransport(reply))
-    try:
-        assert await adapter.probe(reg) == {"small"}
-        assert not await adapter.probe(reg)
-        assert seen == ["gemma3:4b"] * 2 and reg.deadline == 45000
-    finally:
-        await adapter.close()
 
 
 async def test_disconnect_before_reply(lab):
@@ -160,7 +126,9 @@ async def test_failed_initial_probe_then_restore(lab, monkeypatch):
 
     probe = Adapter.probe
     monkeypatch.setattr(Adapter, "probe", AsyncMock(side_effect=TimeoutError()))
-    initial = create(dsn=os.environ["TEST_DSN"], urls={"fixture": lab.base})
+    from tests.fixtures.provider import Relay
+
+    initial = create(dsn=os.environ["TEST_DSN"], transport=Relay(lab.base))
     async with (
         serve(initial) as base,
         httpx.AsyncClient(

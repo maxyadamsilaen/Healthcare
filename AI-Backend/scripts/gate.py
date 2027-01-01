@@ -20,6 +20,7 @@ def score(parts, minimum):
 score([data["totals"]], 90)
 critical = {
     "agent.py",
+    "demo.py",
     "repository.py",
     "extraction.py",
     "models.py",

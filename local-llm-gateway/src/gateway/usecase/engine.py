@@ -1,6 +1,5 @@
 import asyncio
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any, Protocol
 
 from gateway.domain.contracts import Fault, estimate_input
@@ -14,7 +13,7 @@ class Provider(Protocol):
     ) -> Any: ...
 
 
-def account(row, usage, t):
+def account(row, usage):
     if not usage:
         return
     for column, key in [
@@ -27,49 +26,25 @@ def account(row, usage, t):
         ).get(key)
         if type(n) is int and 0 <= n < 2**63:
             row[column] = n
-    if (
-        "inputs" in row
-        and "outputs" in row
-        and t.input_rate is not None
-        and t.output_rate is not None
-    ):
-        row["usd"] = (
-            (
-                Decimal(str(t.input_rate)) * row["inputs"]
-                + Decimal(str(t.output_rate)) * row["outputs"]
-            )
-            / 1000000
-        ).quantize(Decimal("0.000000001"))
 
 
 class Engine:
     def __init__(
-        self,
-        reg,
-        mode,
-        provider: Provider,
-        logger,
-        secrets,
-        clock,
-        rng,
-        sleep,
-        counter=estimate_input,
+        self, reg, mode, provider: Provider, logger, clock, counter=estimate_input
     ):
-        (
-            self.reg,
-            self.mode,
-            self.provider,
-            self.logger,
-            self.secrets,
-            self.clock,
-            self.rng,
-            self.sleep,
-        ) = reg, mode, provider, logger, secrets, clock, rng, sleep
+        self.reg, self.mode, self.provider, self.logger, self.clock = (
+            reg,
+            mode,
+            provider,
+            logger,
+            clock,
+        )
         self.ready: set[str] = set()
         self.counter = counter
         self.refresh: Any = None
         self.slots = asyncio.Semaphore(reg.slots)
-        self.used: dict[str, int] = {}
+        self.simulated = False
+        self.successful = False
 
 
 class Run:
@@ -89,7 +64,8 @@ class Run:
             started=datetime.now(UTC),
             version=e.reg.version,
             mode=e.mode,
-            simulated=e.mode == "offline",
+            simulated=e.simulated,
+            provider=e.mode,
             status="cancelled",
             attempts=[],
             skips={},
@@ -104,10 +80,18 @@ class Run:
         r = self.row
         return {
             k: r[k]
-            for k in ("request_id", "trace", "model", "deployment", "mode", "simulated")
+            for k in (
+                "request_id",
+                "trace",
+                "model",
+                "provider",
+                "deployment",
+                "mode",
+                "simulated",
+            )
         } | dict(
             attempts=len(r["attempts"]),
-            fallback=any(a["kind"] in ("fallback", "failover") for a in r["attempts"]),
+            fallback=False,
         )
 
     def normalize(self, data):
@@ -126,7 +110,7 @@ class Run:
                 choice["message"].setdefault("content", None)
         if data.get("usage") is not None:
             result["usage"] = data["usage"]
-            account(r, data["usage"], self.target)
+            account(r, data["usage"])
         return result
 
     async def read(self):
@@ -170,90 +154,47 @@ class Run:
                 await self.close()
 
     async def attempts(self):
-        e, r, o = self.e, self.row, self.req.gateway_options
-        last = Fault(429, "quota")
+        e, r = self.e, self.row
         async with asyncio.timeout(self.end - e.clock()):
             await e.slots.acquire()
         self.held = True
         if e.refresh:
             async with asyncio.timeout(self.end - e.clock()):
                 await e.refresh()
-        candidates = list(
-            plan(
-                e.reg,
-                self.client,
-                self.req,
-                e.rng,
-                e.ready,
-                e.secrets,
-                r["skips"],
-                e.counter,
+        t = plan(e.reg, self.client, self.req, e.ready, r["skips"], e.counter)
+        self.tick = e.clock()
+        self.until = min(self.end, self.tick + t.timeout / 1000)
+        budget = self.until - self.tick
+        if budget <= 0:
+            raise Fault(504, "deadline")
+        r.update(model=t.model, deployment=t.id)
+        r["attempts"].append(
+            dict(
+                ordinal=1,
+                deployment=t.id,
+                model=t.model,
+                kind="initial",
+                status="cancelled",
             )
         )
-        for t, kind in candidates:
-            for retry in range(o.retry + 1):
-                if e.clock() >= self.end:
-                    raise Fault(504, "deadline")
-                if e.refresh and r["attempts"]:
-                    async with asyncio.timeout(self.end - e.clock()):
-                        await e.refresh()
-                    if t.id not in e.ready:
-                        break
-                if t.quota and e.used.get(t.id, 0) >= t.quota:
-                    r["skips"][t.id] = "quota"
-                    break
-                e.used[t.id] = e.used.get(t.id, 0) + 1
-                self.target = t
-                r.update(model=t.model, deployment=t.id)
-                self.tick = e.clock()
-                self.until = min(self.end, self.tick + t.timeout / 1000)
-                a = dict(
-                    ordinal=len(r["attempts"]) + 1,
-                    deployment=t.id,
-                    model=t.model,
-                    kind="retry" if retry else kind,
-                    reason=last.code if r["attempts"] else None,
-                    status="cancelled",
-                )
-                r["attempts"].append(a)
-                try:
-                    budget = self.until - self.tick
-                    async with asyncio.timeout(budget):
-                        if self.req.stream:
-                            self.stream = await e.provider.open_stream(
-                                t, self.req.payload(), budget
-                            )
-                            return await self.read()
-                        data = await e.provider.complete(t, self.req.payload(), budget)
-                        result = self.normalize(data)
-                        r["status"] = "success"
-                        return result | {"gateway_metadata": self.metadata()}
-                except TimeoutError:
-                    last = Fault(504, "timeout")
-                except Fault as err:
-                    last = err
-                except Exception:
-                    last = Fault(502, "provider_failure")
-                a.update(
-                    error=last.code, status="failed", duration=self.elapsed(self.tick)
-                )
-                if (
-                    self.stream is not None
-                    or last.code
-                    not in {"timeout", "throttled", "connection", "transient"}
-                    or len(r["attempts"]) >= e.reg.limit
-                ):
-                    raise last
-                delay = max(
-                    last.delay,
-                    0.1 * 2**retry + e.rng.random() * 0.05 if retry < o.retry else 0,
-                )
-                if delay >= self.end - e.clock():
-                    raise Fault(504, "deadline")
-                if delay and (retry < o.retry or t != candidates[-1][0]):
-                    async with asyncio.timeout(self.end - e.clock()):
-                        await e.sleep(delay)
-        raise last
+        try:
+            async with asyncio.timeout(budget):
+                if self.req.stream:
+                    self.stream = await e.provider.open_stream(
+                        t, self.req.payload(), budget
+                    )
+                    return await self.read()
+                data = await e.provider.complete(t, self.req.payload(), budget)
+                result = self.normalize(data)
+                r["status"] = "success"
+                e.successful = True
+                return result | {"gateway_metadata": self.metadata()}
+        except TimeoutError:
+            raise Fault(504, "timeout") from None
+        except Fault:
+            raise
+        except Exception:
+            raise Fault(502, "provider_failure") from None
 
     async def chunks(self, first):
         try:
@@ -265,6 +206,7 @@ class Run:
                 "gateway_metadata": self.metadata()
             }
             self.row["status"] = "success"
+            self.e.successful = True
         except Fault as err:
             self.row.update(status="partial", error=err.code)
             yield err.body(self.row["request_id"])

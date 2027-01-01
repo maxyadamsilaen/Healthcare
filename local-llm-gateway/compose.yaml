@@ -5,8 +5,8 @@ services:
     environment:
       POSTGRES_USER: gateway_owner
       POSTGRES_DB: gateway_demo
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:-}
     volumes: [data:/var/lib/postgresql/data]
     ports: ["127.0.0.1:55432:5432"]
     healthcheck:
@@ -25,7 +25,7 @@ services:
       RUNTIME_PASSWORD: ${TEST_RUNTIME}
     volumes: []
     tmpfs: [/var/lib/postgresql/data]
-    ports: ["127.0.0.1:55433:5432"]
+    ports: ["127.0.0.1:${LAB_TEST_PORT:-55452}:5432"]
     networks: [tests]
 volumes:
   data:

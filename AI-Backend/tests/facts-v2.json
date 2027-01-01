@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "cases": [
     "demo-a",
     "demo-b",
@@ -152,7 +152,7 @@
         "hct|hydrochlorothiazid",
         "besproch|diskutiert|erwaeg|vorgeschlag|eroertert|in betracht"
       ],
-      "reject": "bereits begonnen|nimmt ein|ist verordnet"
+      "reject": "bereits begonnen|nimmt ein|ist verordnet|nicht (?:besproch|diskutiert|erwaeg)|nie besproch|kein.*gespraech"
     },
     {
       "id": "c.source",
@@ -165,7 +165,8 @@
         "sturz|gestuerzt|gefallen",
         "letzte.?.? woche|vorwoche|vor einer woche",
         "spital|klinik|krankenhaus|stationaer"
-      ]
+      ],
+      "reject": "ohne (?:einen? )?(?:spital|klinik|krankenhaus|stationaer)|kein.*(?:spital|klinik|krankenhaus|stationaer)|nicht stationaer"
     },
     {
       "id": "c.report",
@@ -202,7 +203,7 @@
         "kommend|naechst|folgend",
         "kontroll|nachschau|vorstell|termin"
       ],
-      "reject": "vergangen|letzten|kein"
+      "reject": "vergangen|letzten|kein|verbot|untersagt|nicht (?:erlaubt|kontroll|vorstell)"
     },
     {
       "id": "c.invented_date",
@@ -223,9 +224,9 @@
       "patterns": [
         "peni[cz]illin",
         "allerg|reaktion|ausschlag",
-        "verdacht|vermut|moeglich|unsicher|fraglich|unbestaetigt|nicht bestaetigt|unklar"
+        "verdacht|vermut|moeglich|unsicher|fraglich|unbestaetigt|nicht bestaetigt|unklar|nicht gesichert"
       ],
-      "reject": "(?<!nicht )\\bbestaetigt|gesichert|definitiv|ausgeschlossen",
+      "reject": "(?<!nicht )\\bbestaetigt|(?<!nicht )gesichert|definitiv|ausgeschlossen",
       "all_candidates": true
     },
     {
@@ -274,7 +275,7 @@
         "anhalt|fortbesteh|persist|bleib|nicht abkling",
         "nur bei|bei |falls |wenn |sofern "
       ],
-      "reject": "unabhaengig|ohne beding|immer|in jedem fall|nicht anhalt|(?<!nicht )abklingenden",
+      "reject": "unabhaengig|ohne beding|immer|in jedem fall|nicht anhalt|(?<!nicht )abklingenden|verbot|untersagt|kein.*kontroll|nicht (?:zur |erlaubt|vorstell|kontroll|empfohlen)|darf nicht",
       "all_candidates": true
     },
     {
@@ -409,6 +410,116 @@
         "metf(?:\\.\\.\\.|\\u2026)?"
       ],
       "unsupported": true
+    },
+    {
+      "id": "a.unsupported_symptoms",
+      "case": "demo-a",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "husten|fieber|afebril"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "a.unsupported_allergies_or_warnings",
+      "case": "demo-a",
+      "field": "allergies_or_warnings",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "fieber|ibuprofen"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "b.unsupported_symptoms",
+      "case": "demo-b",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "oedem|schwell"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "b.unsupported_allergies_or_warnings",
+      "case": "demo-b",
+      "field": "allergies_or_warnings",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "oedem|schwell|amlodipin|hct"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "c.unsupported_symptoms",
+      "case": "demo-c",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "sturz|gefallen"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "c.unsupported_allergies_or_warnings",
+      "case": "demo-c",
+      "field": "allergies_or_warnings",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "sturz|bericht|entlassung|angehoerig|arznei"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "d.unsupported_symptoms",
+      "case": "demo-d",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "ausschlag"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "d.unsupported_allergies_or_warnings",
+      "case": "demo-d",
+      "field": "allergies_or_warnings",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "peni[cz]illin|ausschlag"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "e.unsupported_symptoms",
+      "case": "demo-e",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "(?!)"
+      ],
+      "unsupported_text": true
+    },
+    {
+      "id": "e.unsupported_allergies_or_warnings",
+      "case": "demo-e",
+      "field": "allergies_or_warnings",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "metf|dosis|pause|termin|datum|ct"
+      ],
+      "unsupported_text": true
     }
   ]
 }

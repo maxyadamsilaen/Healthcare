@@ -21,11 +21,6 @@ services:
     volumes: [./migrations:/db/migrations:ro]
     command: ["--no-dump-schema","migrate"]
     networks: [lab]
-  fixture:
-    build: .
-    command: ["uvicorn","tests.fixtures.provider:fixture","--factory","--host","0.0.0.0","--port","8111","--no-access-log"]
-    networks: [private]
-    profiles: [offline]
   api:
     build: .
     depends_on:
@@ -34,13 +29,22 @@ services:
       CLIENT_A_KEY: ${CLIENT_A_KEY}
       CLIENT_B_KEY: ${CLIENT_B_KEY}
       DATABASE_URL: postgres://gateway_runtime:${RUNTIME_PASSWORD}@db/gateway_demo?sslmode=disable
-      MODE: ${MODE:-offline}
-    extra_hosts: ["host.docker.internal:host-gateway"]
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_FREE_TIER_CONFIRMED: ${GEMINI_FREE_TIER_CONFIRMED:-false}
+      OPENAI_ENABLED: ${OPENAI_ENABLED:-false}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODE: ${MODE:-}
+      ALLOW_CLOUD: ${ALLOW_CLOUD:-}
+      ISOLATED_LAB: ${ISOLATED_LAB:-}
+      GROQ_FREE_CONFIRMED: ${GROQ_FREE_CONFIRMED:-}
+      PROFILE: ${PROFILE:-}
+      LLM_REQUIRE_LOCAL_PROCESSING: ${LLM_REQUIRE_LOCAL_PROCESSING:-false}
     ports: ["127.0.0.1:8000:8000"]
-    networks: [lab,private]
+    networks: [lab]
     healthcheck:
       test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health/readiness')"]
       interval: 10s
       retries: 20
-networks:
-  private: {internal: true}

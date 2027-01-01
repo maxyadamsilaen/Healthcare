@@ -4,10 +4,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-import yaml
 
-from gateway.infrastructure.settings import Settings
-from tests.conftest import MIN, PATH, serve
+from tests.conftest import MIN, PATH
 
 
 def body(trace, **options):
@@ -130,7 +128,7 @@ async def test_trace(lab):
     assert (
         len(usage["data"]) == 1
         and totals["requests"] == 3
-        and totals["simulated_usd"] == 0.18
+        and totals["simulated_usd"] is None
         and totals["inputs"] == 30000
         and totals["outputs"] == 6000
     )
@@ -143,56 +141,30 @@ async def test_trace(lab):
     ]
 
 
-async def test_failover(lab):
-    lab.s.reg.targets[1].timeout = 500
-    lab.m.actions.extend([429, "wait", "ok"])
-    res = await lab.a.post(PATH, json=body(str(uuid4()), retry=0))
-    lab.m.release.set()
-    assert res.status_code == 200 and len(lab.m.calls) == 3
+async def test_no_failover(lab):
+    lab.m.actions.extend([429, "ok"])
+    res = await lab.a.post(PATH, json=body(str(uuid4())))
+    assert res.status_code == 429 and res.headers["retry-after"] == "3"
+    assert len(lab.m.calls) == 1
     await lab.s.audit.flush()
-    row = (await lab.a.get("/requests/" + res.headers["x-request-id"])).json()
-    assert [
-        (a["ordinal"], a["deployment"], a["kind"], a["error"]) for a in row["attempts"]
-    ] == [
-        (1, "a", "initial", "throttled"),
-        (2, "b", "failover", "timeout"),
-        (3, "c", "fallback", None),
-    ]
-    assert row["usd"] == 0.06
-    print("simulated=true a=429 b=timeout c=success attempts=3", row["trace"])
+    info = (await lab.a.get("/requests/" + res.headers["x-request-id"])).json()
+    assert info["provider"] == "gemini" and info["attempts"][0]["error"] == "throttled"
 
 
-async def test_restart(lab, tmp_path):
-    import os
-    import shutil
-
-    from gateway.interface.api import create
-
-    shutil.copy("config/clients.example.yaml", tmp_path)
-    path = tmp_path / "models.offline.yaml"
-    shutil.copy("config/models.offline.yaml", path)
-    cfg = Settings(config_dir=tmp_path)
+async def test_restart(lab):
     trace = str(uuid4())
-
-    async def run():
-        app = create(cfg, os.environ["TEST_DSN"], {"fixture": lab.base})
-        async with (
-            serve(app) as url,
-            httpx.AsyncClient(
-                base_url=url, headers=lab.a.headers, trust_env=False
-            ) as client,
-        ):
-            res = await client.post(PATH, json=body(trace))
-            await app.state.audit.flush()
-            return (
-                await client.get("/requests/" + res.headers["x-request-id"])
-            ).json()["model"]
-
-    assert await run() == "synthetic-small"
-    config = yaml.safe_load(path.read_text())
-    config["aliases"]["chat-auto"] = ["c"]
-    path.write_text(yaml.safe_dump(config))
-    assert await run() == "synthetic-large"
-    assert (await lab.a.get("/usage", params={"trace": trace})).json()["totals"][
-        "requests"
-    ] == 2
+    res = await lab.a.post(PATH, json=body(trace))
+    await lab.s.audit.flush()
+    _, url = await lab.launch()
+    async with httpx.AsyncClient(
+        base_url=url, headers=lab.a.headers, trust_env=False
+    ) as client:
+        record = (await client.get("/requests/" + res.headers["x-request-id"])).json()
+        assert (
+            record["trace"] == trace
+            and record["provider"] == "gemini"
+            and record["simulated"] is True
+        )
+        assert (await client.get("/models")).status_code == 200 and len(
+            lab.m.calls
+        ) == 1

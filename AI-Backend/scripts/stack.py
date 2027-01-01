@@ -10,20 +10,23 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import benchmark
 import httpx
 import jsonschema
 from pytest_socket import socket_allow_hosts
-from quality import assess
+from quality import assess, boolean_control
 from results import inspect_rows, runtime
 
 from clinical.api import PATH
-from clinical.config import Settings
-from clinical.extraction import CLINICAL_NOTE_SCHEMA, payload
-from clinical.models import ClinicalNoteResult
-from clinical.protocol import Correlation
+from clinical.config import MODELS, Settings
+from clinical.demo import permitted
+from clinical.extraction import CLINICAL_NOTE_SCHEMA
+from clinical.models import ClinicalNoteIn, ClinicalNoteResult
+from clinical.protocol import decode
 
 
 def receive(proc):
@@ -47,8 +50,24 @@ def lab(mode, key):
         ["sh", "scripts/lab.sh", mode],
         cwd="../local-llm-gateway",
         env={
-            "LAB_TEST_PORT": os.getenv("LAB_TEST_PORT", "55441"),
+            "LAB_TEST_PORT": os.getenv("LAB_TEST_PORT", "55452"),
             "LAB_KEY": key,
+            **(
+                {
+                    k: os.environ[k]
+                    for k in (
+                        "LLM_PROVIDER",
+                        "GEMINI_API_KEY",
+                        "GEMINI_MODEL",
+                        "GEMINI_FREE_TIER_CONFIRMED",
+                        "OPENAI_ENABLED",
+                        "LLM_REQUIRE_LOCAL_PROCESSING",
+                    )
+                    if k in os.environ
+                }
+                if mode == "gemini"
+                else {}
+            ),
             "PATH": os.environ["PATH"],
             "HOME": os.environ["HOME"],
         },
@@ -73,14 +92,14 @@ def backend(mode, url, key, caller):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         env = dict(
-            PYTHONPATH="src",
+            PYTHONPATH="src:.",
             **runtime(mode),
             EXTRACTION_MAX_ATTEMPTS="10",
             PATH=os.environ["PATH"],
             AI_BACKEND_API_KEY=caller,
             LLM_GATEWAY_API_KEY=key,
             LLM_GATEWAY_BASE_URL=url,
-            LLM_EXPECTED_GATEWAY_MODE=mode,
+            LLM_EXPECTED_GATEWAY_MODE="gemini",
         )
         proc = subprocess.Popen(
             [
@@ -89,7 +108,7 @@ def backend(mode, url, key, caller):
                 f"""from pytest_socket import socket_allow_hosts
 socket_allow_hosts(['127.0.0.1','::1'],allow_unix_socket=True)
 import uvicorn
-uvicorn.run('clinical.api:create',factory=True,fd={s.fileno()},access_log=False,log_level='error')
+uvicorn.run('{"tests.support:stack_app" if mode == "test" else "clinical.api:create"}',factory=True,fd={s.fileno()},access_log=False,log_level='error')
 """,
             ],
             pass_fds=[s.fileno()],
@@ -116,22 +135,6 @@ uvicorn.run('clinical.api:create',factory=True,fd={s.fileno()},access_log=False,
         finally:
             proc.terminate()
             proc.wait(timeout=15)
-
-
-def routing(proc, notes):
-    cfg = Settings(_env_file=None, llm_expected_gateway_mode="ollama")
-    for limit in (256, 512):
-        for n, note in enumerate(notes, 1):
-            data = payload(cfg, note["text"], Correlation.fresh(), 50) | dict(
-                max_tokens=limit
-            )
-            result = query(
-                proc, json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-            )
-            print("route", limit, n, result)
-            assert result["route"] == "small" and result["budget"] <= 4096
-    data = payload(cfg, "abc " * 5000, Correlation.fresh(), 50)
-    assert query(proc, json.dumps(data))["route"] == "context_length_exceeded"
 
 
 def audit(gw, res, seen, mode, note):
@@ -166,13 +169,14 @@ def audit(gw, res, seen, mode, note):
         assert (
             info["app"] == "ai-backend"
             and info["alias"] == "chat-fast"
-            and info["mode"] == mode
+            and info["mode"] == info["provider"] == "gemini"
         )
-        assert info["simulated"] == (mode == "offline")
-        assert (info["model"], info["deployment"]) in (
-            (("synthetic-small", "a"), ("synthetic-small", "b"))
-            if mode == "offline"
-            else (("gemma3:4b", "small"),)
+        assert info["simulated"] is (mode == "test")
+        assert info["model"] == MODELS["gemini"] and info["deployment"] == "gemini"
+        assert (
+            info["attempt_count"] == 1
+            and info["retry"] == 0
+            and info["fallback"] is False
         )
         (attempt,) = info["attempts"]
         assert (
@@ -214,6 +218,7 @@ def audit(gw, res, seen, mode, note):
                     "status",
                     "model",
                     "deployment",
+                    "provider",
                     "simulated",
                     "duration",
                     "inputs",
@@ -243,22 +248,30 @@ def audit(gw, res, seen, mode, note):
     )
     if res.status_code == 200:
         assert res.headers["x-gateway-request-id"] == final
-        assert features == (
-            ["metadata_extraction"] * extraction
-            if mode == "offline"
-            else ["agent_routing", "metadata_extraction"] * extraction
-        )
-
+        assert features == ["agent_routing", "metadata_extraction"] * extraction
     return entries
 
 
-def main(mode, deadline=None, evidence=None):
+def dataset():
+    notes = decode(Path("tests/synthetic.json").read_bytes())
+    if (
+        len(notes) != 5
+        or len({n["id"] for n in notes}) != 5
+        or not all(permitted(ClinicalNoteIn.model_validate(n)) for n in notes)
+    ):
+        raise ValueError("unapproved samples")
+    if [n["id"] for n in notes] != ["demo-" + i for i in "abcde"]:
+        raise ValueError("unexpected order")
+    return notes
+
+
+def run(mode, path, report, label):
     socket_allow_hosts(["127.0.0.1", "::1"], allow_unix_socket=True)
-    assert mode in ("offline", "ollama")
-    if mode == "ollama":
-        assess([], "live")
-    notes = json.loads(Path("tests/synthetic.json").read_text())
-    assert len(notes) == 5
+    if mode == "gemini":
+        cfg = Settings()
+        if not cfg.local or cfg.llm_expected_gateway_mode != "gemini":
+            raise SystemExit("Migrate backend configuration before cloud smoke")
+    notes = dataset()
     key, caller = secrets.token_hex(24), secrets.token_hex(24)
     seen = set()
     with (
@@ -270,20 +283,18 @@ def main(mode, deadline=None, evidence=None):
             timeout=12,
         ) as gw,
     ):
-        assert gw.get(url[:-3] + "/health").json()["mode"] == mode
-        if mode == "offline":
-            routing(proc, notes)
+        health = gw.get(url[:-3] + "/health").json()
+        if health["mode"] != "gemini" or health["simulated"] is not (mode == "test"):
+            raise ValueError("origin")
         with backend(mode, url, key, caller) as http:
-            records = []
-            directory = Path("reports")
-            directory.mkdir(exist_ok=True)
-            path = directory / f"stack-{mode}.json"
+            records = report["records"]
             keys = []
             values = []
             for n, note in enumerate(notes, 1):
-                if deadline is not None and time.monotonic() + 60 > deadline:
-                    raise SystemExit("experiment budget")
-                if n == 3 and mode == "offline":
+                if mode == "gemini" and query(proc, "stats")["provider"] > 8:
+                    report["stop"] = "session_budget"
+                    raise SystemExit("Insufficient budget for another pair")
+                if n == 3 and mode == "test":
                     assert query(proc, "truncate-twice") == {"queued": 2}
                 key_id = uuid4()
                 keys.append(key_id)
@@ -344,7 +355,8 @@ def main(mode, deadline=None, evidence=None):
                         rows=len(rows),
                     )
                 )
-                path.write_text(json.dumps(records, indent=2))
+                report["stats"] = stats
+                benchmark.write(path, report)
                 if started != arrived:
                     raise SystemExit(
                         "POST did not reach lab"
@@ -352,14 +364,20 @@ def main(mode, deadline=None, evidence=None):
                         else "unexpected POST"
                     )
                 entries = audit(gw, res, seen, mode, note)
-                timings = query(proc, "timings")
-                for info in entries:
-                    info.update(timings.get(info["request_id"], {}))
-                    assert info["wire_requests"] == 1
+                report["stats"] = query(proc, "stats")
+                if mode == "gemini" and report["stats"]["provider"] > 10:
+                    raise ValueError()
                 records[-1]["gateway"] = entries
-                path.write_text(json.dumps(records, indent=2))
+                benchmark.write(path, report)
                 assert stats["lost"] == 0
                 if res.status_code != 200:
+                    if not (
+                        mode == "gemini"
+                        and stats["provider"] == 10
+                        and entries
+                        and entries[-1]["error"] == "session_budget"
+                    ):
+                        report["technical"] = report["status"] = "FAIL"
                     print(
                         "error",
                         res.json()["error"]["code"],
@@ -373,19 +391,24 @@ def main(mode, deadline=None, evidence=None):
                     and res.headers["x-save-calls"] == "1"
                 )
                 (row,) = rows
-                assert row["matches"] is True
+                assert boolean_control({"ok": row["matches"]})
+                assert row["provider"] == res.headers["x-provider"] == "gemini"
+                assert (
+                    row["model"] == res.headers["x-provider-model"] == MODELS["gemini"]
+                )
                 assert row["result_id"] == UUID(res.headers["x-result-id"]) and row[
                     "gateway_request_id"
                 ] == UUID(res.headers["x-gateway-request-id"])
                 assert (
-                    row["simulated"] == (mode == "offline")
+                    row["simulated"] == (mode == "test")
                     and res.headers["x-simulated"] == str(row["simulated"]).lower()
                 )
                 assert row["attempt_count"] == int(res.headers["x-extraction-attempts"])
-                if mode == "offline":
+                if mode == "test":
                     assert (
                         row["attempt_count"] == (3 if n == 3 else 1)
-                        and res.headers["x-agent-model-calls"] == "0"
+                        and int(res.headers["x-agent-model-calls"])
+                        == row["attempt_count"]
                     )
                 assert res.headers["x-action-source"] == "policy_enforced"
                 assert (
@@ -393,7 +416,7 @@ def main(mode, deadline=None, evidence=None):
                     == row["attempt_count"]
                 )
                 assert res.headers["x-action-sources"].split(",") == [
-                    "scripted" if mode == "offline" else "model_selected"
+                    "model_selected"
                 ] * row["attempt_count"] + ["policy_enforced"]
                 ClinicalNoteResult.model_validate(res.json())
                 jsonschema.Draft202012Validator(CLINICAL_NOTE_SCHEMA).validate(
@@ -418,31 +441,63 @@ def main(mode, deadline=None, evidence=None):
                     replay.headers[k] == res.headers[k]
                     for k in (
                         "x-result-id",
+                        "x-provider",
+                        "x-provider-model",
+                        "x-simulated",
                         "x-gateway-request-id",
                         "x-operation-attempts-used",
                     )
                 )
                 assert query(proc, "stats") == stats
-                if mode == "ollama" and n < len(notes):
-                    assess(values, "live")
+                if mode == "gemini" and n < len(notes):
+                    report["quality"] = assess(values, label)["status"]
                 records[-1]["replay"] = True
-                path.write_text(json.dumps(records, indent=2))
+                benchmark.write(path, report)
             stats = query(proc, "stats")
             assert stats["gateway"] == len(seen) and not stats["lost"]
-            if mode == "offline":
-                assert stats["provider"] == 7 == len(seen)
+            if mode == "test":
+                assert stats["provider"] == 14 == len(seen)
             saved = asyncio.run(inspect_rows(mode, keys, caller=caller))
             assert len(saved) == len({row["result_id"] for row in saved}) == 5
-            if evidence is not None:
-                evidence["stack"] = "PASS"
+            assert stats["provider"] == len(seen)
+            report["technical"] = "PASS"
             print("technical PASS", mode, stats, "rows", 5, "replays", 5)
-            if mode == "ollama":
-                if assess(values, "live")["status"] != "PASS":
+            if mode == "gemini":
+                report["quality"] = assess(values, label)["status"]
+                if report["quality"] != "PASS":
+                    report["status"] = report["quality"]
                     raise SystemExit("quality failed or incomplete")
+            report["status"] = "PASS"
+
+
+def main(mode):
+    if mode not in ("gemini", "test"):
+        raise ValueError()
+    label = mode + "-" + str(uuid4())
+    path = Path("reports") / ("session-" + label + ".json")
+    report = dict(
+        mode=mode,
+        simulated=mode == "test",
+        started=datetime.now(UTC).isoformat(),
+        status="INCOMPLETE",
+        technical="INCOMPLETE",
+        quality="NOT RUN",
+        records=[],
+    )
+    if mode == "gemini":
+        assess([], label)
+    try:
+        run(mode, path, report, label)
+    except Exception:
+        report["status"] = report["technical"] = "FAIL"
+        raise
+    finally:
+        benchmark.write(path, report)
+        print("report", path)
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
-        raise SystemExit("stack inspection failed") from None
+        raise SystemExit("Stack inspection failed") from None

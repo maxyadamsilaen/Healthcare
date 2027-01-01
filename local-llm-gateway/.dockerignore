@@ -2,6 +2,6 @@
 !src/
 !pyproject.toml
 !uv.lock
-!tests/
+!scripts/doctor.py
 !config/
 **/__pycache__

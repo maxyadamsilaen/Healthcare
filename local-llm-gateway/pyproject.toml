@@ -2,11 +2,10 @@
 name="local-llm-gateway"
 version="1.0.0"
 requires-python=">=3.11,<3.12"
-dependencies=["fastapi","uvicorn","httpx","litellm>=1.80","openai<3","asyncpg","pyyaml","pydantic>=2","pydantic-settings","jsonschema","starlette"]
+dependencies=["fastapi","uvicorn","httpx","litellm>=1.80","openai<3","asyncpg","pyyaml","pydantic>=2","python-dotenv","jsonschema","starlette"]
 [dependency-groups]
 dev=["pytest","pytest-asyncio","pytest-timeout","pytest-cov","ruff","mypy","types-PyYAML","types-jsonschema","asyncpg-stubs","pytest-socket"]
 [tool.pytest.ini_options]
-markers=["live: explicit local model smoke"]
 testpaths=["tests/unit","tests/contract","tests/integration","tests/e2e"]
 asyncio_mode="auto"
 asyncio_default_fixture_loop_scope="function"

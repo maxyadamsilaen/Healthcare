@@ -1,3 +1,26 @@
+# Verifikasi Gateway cloud
+
+1 Januari 2027 WIB, main 0d2577a0ad3823047d5cb4799f30af0e3213207d ditambah perubahan lokal. Baseline terisolasi 109 lulus, 17 warning. Python 3.11.18, LiteLLM 1.116.0, OpenAI SDK 2.54.0 dan PostgreSQL 17.12.
+
+UV_OFFLINE=1 LAB_TEST_PORT=55452 make -C local-llm-gateway verify lulus 168 tes unik (68 unit, 21 kontrak, 72 integrasi, 7 E2E). Nol gagal atau skip. 32 peringatan dari Pydantic terkait tipe SDK dan pytest-socket pada uji larangan koneksi. Ruff, format, mypy lulus. Statement 99,21%, branch 96,07%, gabungan dan kritis 98,61%. Compose config lulus. Migrasi baru dijalankan dua kali pada database tes terisolasi dan salinan baseline di port 55450. Seluruh 75 baris audit lama tetap identik di kolom asal, provider lama NULL.
+
+Kedua adapter lolos pemeriksaan HTTP dengan transport intersepsi. Sesi verify-stack-test di backend membuktikan 14 POST ke stub HTTP lokal, 14 baris audit dan nol audit hilang. Uji batas sesi mencegah kiriman ke-11. Tidak ada panggilan inferensi eksternal. Gemini live BLOCKED karena konfirmasi Free Tier dan kredensial server belum tersedia. OpenAI live NOT RUN. Biaya, latensi vendor dan validitas model pada akun belum terukur. Lihat [matriks](test-matrix.md) dan [laporan stack](../../AI-Backend/docs/verification.md).
+
+## Inventaris referensi lama setelah migrasi
+
+Pencarian mencakup nama provider, profil, port lama, offline, mock dan fixture. Daftar lokasi per baris untuk checkout lokal tersimpan di AI-Backend/reports/cloud-inventory.txt. Referensi tersisa berada dalam kelompok berikut.
+
+- SQL 001/002 dan kompatibilitas 003, serta klien yang membaca asal replay historis. Tidak ada insert baru untuk asal lama.
+- Pemeriksaan penolakan konfigurasi usang di doctor, settings dan stack.yaml. HF_HUB_OFFLINE mencegah unduhan.
+- Tes penolakan, regresi, mock HTTP, direktori tests/fixtures dan pemanggilan lab khusus tes, serta pengaturan fixture pytest.
+- README untuk daftar perintah pensiun, laporan arsip kedua service dan prompt lama di root. Arsip tersebut tidak dipakai runtime.
+
+---
+
+## Arsip sebelum migrasi
+
+Bagian di bawah menyimpan bukti historis. Profil, instruksi, perintah dan kesimpulannya tidak berlaku untuk runtime sekarang. Prompt Codex_Local_LLM_Gateway.md di root juga merupakan acuan historis.
+
 # Verifikasi lokal
 
 31 Desember 2026, macOS Intel RAM 8 GB. Proses host Python 3.11.18 dari uv 0.14.0, Docker Desktop Engine 27.4.0 dan Compose 2.31.0, PostgreSQL 17.12 dalam Docker, dbmate 2.39.0. LiteLLM 1.116.0, OpenAI 2.54.0, FastAPI 0.170.8, Uvicorn 0.58.0, HTTPX 0.29.0, asyncpg 0.32.0. Versi dependency lengkap di uv.lock.

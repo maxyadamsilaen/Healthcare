@@ -57,6 +57,9 @@ class Stored:
     document: str
     gateway: UUID
     attempts: int
+    provider: str
+    model: str
+    simulated: bool
     status: str = "already_saved"
     transaction_seconds: float | None = None
 
@@ -68,7 +71,7 @@ def unavailable():
     return Failure(503, "result_store_unavailable")
 
 
-FIELDS = "result_id, result, gateway_request_id, attempt_count, fingerprint"
+FIELDS = "result_id, result, gateway_request_id, attempt_count, fingerprint,provider,model,simulated"
 READ = f"SELECT {FIELDS} FROM clinical.extraction_results WHERE principal_id=$1 AND operation_id=$2"
 WRITE = f"""INSERT INTO clinical.extraction_results
 (result_id,principal_id,operation_id,fingerprint,language,result,attempt_count,trace_id,gateway_request_id,alias,model,mode,simulated,prompt_version,schema_version,validated_at)
@@ -86,6 +89,9 @@ def checked(row, owner, status="already_saved"):
         row["result"],
         row["gateway_request_id"],
         row["attempt_count"],
+        row["provider"],
+        row["model"],
+        row["simulated"],
         status,
     )
     stored.result()
@@ -140,7 +146,7 @@ class Repository:
             NOT has_schema_privilege('clinical','CREATE') AND
             NOT has_any_column_privilege('clinical.extraction_results','UPDATE') AND
             NOT (SELECT bool_or(has_column_privilege('clinical.extraction_operations',c,'UPDATE'))
-              FROM unnest(ARRAY['principal_id','operation_id','fingerprint','mode','attempt_limit','created_at']) c) AND
+              FROM unnest(ARRAY['principal_id','operation_id','fingerprint','mode','attempt_limit','created_at','provider','model','simulated']) c) AND
             has_table_privilege('clinical.extraction_operations','SELECT') AND
             has_table_privilege('clinical.extraction_operations','INSERT') AND
             NOT has_table_privilege('clinical.extraction_operations','DELETE,TRUNCATE,UPDATE') AND
@@ -184,14 +190,16 @@ class Repository:
         async with self.transaction() as db:
             await db.execute(
                 """INSERT INTO clinical.extraction_operations
-              (principal_id,operation_id,fingerprint,mode,attempt_limit,state,execution,lease_until)
-              VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6,clock_timestamp()+interval '60 seconds')
+              (principal_id,operation_id,fingerprint,mode,attempt_limit,state,execution,lease_until,model,simulated)
+              VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6,clock_timestamp()+interval '60 seconds',$7,$8)
               ON CONFLICT DO NOTHING""",
                 *keys,
                 owner.fingerprint,
                 self.cfg.llm_expected_gateway_mode,
                 self.cfg.extraction_max_attempts,
                 ids.execution,
+                self.cfg.vendor_model,
+                self.cfg.simulated,
             )
             row = await db.fetchrow(
                 """SELECT *, lease_until>clock_timestamp() AS held
@@ -212,6 +220,12 @@ class Repository:
                 return stored
             if ids.state in ("EXHAUSTED", "SPENT", "FATAL"):
                 raise Failure(row["error_status"], row["error_code"])
+            if (
+                row["provider"] != self.cfg.llm_expected_gateway_mode
+                or row["model"] != self.cfg.vendor_model
+                or row["simulated"] is not self.cfg.simulated
+            ):
+                raise Failure(409, "operation_origin_conflict")
             if waiting and ids.state == "INTERRUPTED":
                 raise Failure(
                     row["error_status"],
@@ -294,13 +308,14 @@ class Repository:
             """UPDATE clinical.extraction_operations SET state='SAVED',
             execution=NULL,lease_until=NULL,updated_at=clock_timestamp()
             WHERE principal_id=$1 AND operation_id=$2 AND execution=$3 AND fingerprint=$4
-            AND used=$5 AND mode=$6 AND state='ACTIVE' AND lease_until>clock_timestamp() RETURNING used""",
+            AND used=$5 AND mode=$6 AND model=$7 AND state='ACTIVE' AND lease_until>clock_timestamp() RETURNING used""",
             owner.principal,
             owner.operation,
             s.execution,
             owner.fingerprint,
             s.attempts,
             s.mode,
+            s.model,
         )
         if not finalized:
             existing = checked(

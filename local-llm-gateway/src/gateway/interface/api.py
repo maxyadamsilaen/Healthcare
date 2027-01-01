@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 import os
-import random
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -32,7 +31,7 @@ async def ready(app, force=True):
             try:
                 async with asyncio.timeout(6):
                     await s.pool.fetchval(
-                        "SELECT 1 FROM llm_gateway.llm_usage_logs LIMIT 1"
+                        "SELECT provider FROM llm_gateway.llm_usage_logs LIMIT 1"
                     )
                     verified = await s.adapter.probe(s.reg)
             except (
@@ -107,7 +106,11 @@ class Guard:
                     return await self.app(scope, replay, respond)
             return await self.app(scope, receive, respond)
         except Fault as err:
-            await JSONResponse(err.body(rid), err.status)(scope, receive, respond)
+            await JSONResponse(
+                err.body(rid),
+                err.status,
+                headers={"Retry-After": str(int(err.delay) or 1)} if err.delay else {},
+            )(scope, receive, respond)
 
 
 class SSE(StreamingResponse):
@@ -133,7 +136,9 @@ class SSE(StreamingResponse):
             await self.run.close()
 
 
-def create(settings=None, dsn=None, urls=None, repository=Repository):
+def create(
+    settings=None, dsn=None, transport=None, repository=Repository, *, limit=None
+):
     cfg = settings or Settings()
 
     @asynccontextmanager
@@ -143,7 +148,7 @@ def create(settings=None, dsn=None, urls=None, repository=Repository):
         s.pool = await asyncpg.create_pool(
             dsn or os.environ["DATABASE_URL"], min_size=1, max_size=5
         )
-        s.adapter = Adapter(urls or cfg.urls(), secrets)
+        s.adapter = Adapter(cfg.mode, secrets, transport, limit)
         s.repo = repository(s.pool)
         s.audit = Audit(s.repo)
         s.engine = Engine(
@@ -151,11 +156,9 @@ def create(settings=None, dsn=None, urls=None, repository=Repository):
             cfg.mode,
             s.adapter,
             s.audit,
-            secrets,
             time.monotonic,
-            random.Random(),
-            asyncio.sleep,
         )
+        s.engine.simulated = transport is not None
         s.probe_lock = asyncio.Lock()
         s.generation = 0
         s.expires = 0
@@ -175,14 +178,30 @@ def create(settings=None, dsn=None, urls=None, repository=Repository):
     async def invalid(request, exc):
         return JSONResponse(Fault(422, "invalid_request").body(request.state.rid), 422)
 
+    def status():
+        engine = app.state.engine
+        return dict(
+            mode=cfg.mode,
+            provider=cfg.mode,
+            model=cfg.model,
+            processing="cloud",
+            simulated=engine.simulated,
+            access="simulated"
+            if engine.simulated
+            else "observed_success"
+            if engine.successful
+            else "untested",
+            configuration=cfg.problem or "configured",
+        )
+
     @app.get("/health")
     async def health():
-        return dict(status="ok", mode=cfg.mode, version=app.version)
+        return dict(status="ok", version=app.version, **status())
 
     @app.get("/health/readiness")
     async def readiness():
         ok = await ready(app)
-        return JSONResponse(dict(ready=ok), 200 if ok else 503)
+        return JSONResponse(dict(ready=ok, **status()), 200 if ok else 503)
 
     private = APIRouter(
         prefix="/v1", dependencies=[Depends(HTTPBearer(auto_error=False))]

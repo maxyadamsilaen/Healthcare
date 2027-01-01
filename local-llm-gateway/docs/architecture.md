@@ -1,97 +1,37 @@
-# Arsitektur lokal
-
-```mermaid
-flowchart LR
-  A[Service A] --> G[FastAPI]
-  B[Service B] --> G
-  C[CLI] --> G
-  G --> R[Registry dan budget Python]
-  R --> L[LiteLLM acompletion]
-  L --> P[Fixture atau Ollama atau cloud opt-in]
-  R --> Q[Antrean audit]
-  Q --> W[7 worker]
-  W --> D[(PostgreSQL 17)]
-  G -->|audit per principal| D
-```
-
-Client menyusun konteks, memilih alias, menjalankan tool yang diizinkan dan memakai hasil. Gateway memeriksa Bearer, validasi, izin, capability, konteks dan readiness. Provider menjalankan model. Tidak ada penyimpanan percakapan. Konfigurasi dipercaya hanya setelah validasi startup. Tag lokal diperiksa melalui api/show. Flag lokal membatasi tujuan, tidak menyatakan lokasi geografis cloud.
-
-Pola RevComm mengilhami pemisahan failover varian, fallback reguler dan batas iterator. Di lab, host/Compose mengganti EKS, Ollama mengganti Bedrock, asyncpg langsung ke PostgreSQL mengganti RDS Proxy dan Aurora. Retry dipusatkan di use case, retry SDK nol. Audit per attempt merupakan tambahan lokal.
+# Gateway generik
 
 ```mermaid
 sequenceDiagram
- participant C as Client
- participant G as Gateway
- participant P as Provider
- participant Q as Antrean
- C->>G: alias dan messages
- G->>P: satu target
- P-->>G: teks, JSON atau tool_calls
- G->>Q: ringkasan dan attempts
- G-->>C: alias dan metadata
+    participant C as Klien loopback
+    participant G as FastAPI
+    participant P as Policy
+    participant L as LiteLLM dan transport
+    participant V as Satu endpoint HTTPS
+    participant D as PostgreSQL audit
+    C->>G: POST chat/completions, Bearer internal
+    G->>P: alias, hak klien, opsi dan deadline
+    alt local-only, retry, fallback, tujuan tidak sah
+        P-->>G: tolak sebelum pengiriman
+    else target siap
+        P-->>G: provider dan model tunggal
+        G->>L: messages dan schema
+        L->>V: POST terikat tujuan dan key vendor
+        V-->>L: respons atau error
+        L-->>G: validasi envelope, finish reason dan usage
+    end
+    G-->>C: alias dan metadata atau error aman
+    G--)D: ringkasan teknis dan attempt
 ```
 
-```mermaid
-sequenceDiagram
- participant G as Gateway
- participant A
- participant B
- participant C
- G->>A: initial
- A-->>G: 429
- G->>A: retry setelah backoff
- A-->>G: 503
- G->>B: failover credential berbeda
- B-->>G: timeout
- G->>C: fallback model lain
- C-->>G: sukses
-```
+Policy memetakan semua alias yang diizinkan ke satu target. Client A dapat memakai chat-fast, chat-auto dan chat-smart. Client B hanya chat-fast dan chat-auto. Deadline kebijakan dan target 45000 ms. Estimasi konteks konservatif lokal dibatasi 65536 token. Ini batas aplikasi. Health dan daftar alias hanya memeriksa konfigurasi, izin dan konektivitas audit. access=untested berarti akses model belum terbukti. observed_success mencatat pernah berhasil dalam proses tersebut. simulated menandai transport injeksi tes.
 
-Default maksimal satu retry tambahan per target, satu failover dan dua fallback, total empat termasuk retry. Jitter hingga 50 ms di atas 100 ms dikali dua pangkat indeks retry, minimum mengikuti Retry-After. Deadline monotonic mencakup antre slot, backoff dan pembacaan stream. Timeout attempt 15 detik offline dan 540 detik Ollama. Kesalahan permanen menghentikan routing. Error terakhir menentukan respons, deadline menang saat habis. Urutan ordinal dan reason merekam asal perpindahan. Deduplikasi mempertimbangkan endpoint, model dan kredensial efektif. Varian prioritas sama diacak.
+[settings.py](../src/gateway/infrastructure/settings.py) membaca kredensial aktif. [sdk.py](../src/gateway/infrastructure/sdk.py) mengikat LiteLLM 1.116.0 ke AsyncOpenAI 2.54.0 sebagai protokol HTTP. Satu request, tanpa redirect, proxy environment, retry SDK, fallback, callback isi, telemetry atau unduhan harga. Transport memeriksa URL HTTPS persis, Bearer dan kesetaraan model, pesan serta schema. Header internal dibuang. Format vendor diuji pada request keluar yang dicegat. Model dengan nama lain termasuk suffix snapshot yang belum diverifikasi ditolak.
 
-```mermaid
-sequenceDiagram
- participant C as Client
- participant G as Gateway
- participant P as Provider
- G->>P: buka stream
- P-->>G: iterator
- Note over G: target terkunci
- alt pembacaan pertama gagal
- G-->>C: error HTTP JSON
- else sudah ada delta
- P-->>G: delta
- G-->>C: 200 SSE
- P--xG: stream putus
- G-->>C: event error tanpa DONE
- G->>P: tutup iterator
- end
-```
+| Provider | Endpoint | Model | Parameter keluar |
+|---|---|---|---|
+| Gemini Developer API | https://generativelanguage.googleapis.com/v1beta/openai/chat/completions | gemini-3.5-flash-lite | max_tokens, tanpa override thinking |
+| OpenAI | https://api.openai.com/v1/chat/completions | gpt-6-luna | max_completion_tokens, reasoning_effort none |
 
-```mermaid
-erDiagram
- llm_usage_logs ||--o{ provider_attempts : mencatat
- llm_usage_logs {
- uuid request_id PK
- text principal
- text trace
- text alias
- timestamptz started
- float duration
- float ttft
- numeric usd
- }
- provider_attempts {
- uuid request_id PK,FK
- int ordinal PK
- text deployment
- text kind
- text reason
- text status
- float duration
- }
-```
+Acuan [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) dan [kompatibilitas Google](https://ai.google.dev/gemini-api/docs/openai). Tidak diasumsikan ada padanan thinking lintas vendor. Penerimaan batas token dan schema oleh proyek Google masih membutuhkan smoke. Rujukan [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) dan [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Akses model vendor belum diuji.
 
-Pool 1–5 koneksi per proses, terpisah dari 12 slot inferensi. Antrean 256 item menolak entri baru saat penuh. Log JSON audit_lost melaporkan kehilangan. Worker menyimpan ringkasan dan attempt dalam satu transaksi dengan timeout 10 detik, drain shutdown lima detik. Proses mati mendadak bisa kehilangan data. Periksa /usage dan [SQL](trace.sql) untuk metrik. Durasi dalam ms, ttft dihitung hingga konten atau tool pertama. Rentang trace memperhitungkan tumpang tindih. USD adalah estimasi Decimal dengan sembilan desimal, pembulatan half-even. Cache dan reasoning tidak ditambahkan lagi. Null berarti token atau harga tidak diketahui. Tidak ada tagihan aktual. USD simulasi dihitung terpisah. Queue tidak merekam input, output atau argumen. ID metadata harus teknis.
-
-GET /v1/metrics memerlukan Bearer dan hanya mengembalikan penghitung operasional tingkat proses untuk antrean, insert aktif, audit hilang, koneksi pool dan koneksi idle. Tidak memuat ID client atau metrik token milik principal lain.
+Audit asinkron scoped principal menyimpan UUID request baru per POST, trace, ID induk, fitur teknis, provider, alias, deployment, model, status, durasi dan token bila tersedia. Detail menghitung retry dan fallback dari jenis attempt. Tidak ada prompt, isi pesan, jawaban atau key. Token yang tidak diberikan tetap NULL. Kolom biaya lama dipertahankan, biaya baru tidak dihitung. Sukses Gateway tidak membuktikan transaksi aplikasi. Pantau audit_lost dan audit_queued via /v1/metrics.

@@ -3,6 +3,7 @@ import json
 import time
 from collections import deque
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -20,10 +21,6 @@ def fixture(record=False):
     s.closed = asyncio.Event()
     s.usage = dict(prompt_tokens=10000, completion_tokens=2000, total_tokens=12000)
 
-    @app.get("/v1/models")
-    async def models():
-        return {"data": [{"id": m} for m in ("synthetic-small", "synthetic-large")]}
-
     @app.post("/v1/chat/completions")
     async def chat(request: Request, body: Body):
         if record:
@@ -35,7 +32,7 @@ def fixture(record=False):
             return JSONResponse(
                 {"error": {"message": "SENTINEL", "type": "upstream"}},
                 action,
-                headers={"Retry-After": "0"},
+                headers={"Retry-After": "3"},
             )
         if action == "wait":
             await s.release.wait()
@@ -131,3 +128,17 @@ def fixture(record=False):
         return StreamingResponse(events(), media_type="text/event-stream")
 
     return app
+
+
+class Relay(httpx.AsyncHTTPTransport):
+    """Test transport for a real loopback streaming fixture."""
+
+    def __init__(self, base):
+        super().__init__(retries=0, trust_env=False)
+        self.url = httpx.URL(base + "/chat/completions")
+        assert self.url.host == "127.0.0.1"
+
+    async def handle_async_request(self, request):
+        request.url = self.url
+        request.headers["host"] = self.url.netloc.decode()
+        return await super().handle_async_request(request)

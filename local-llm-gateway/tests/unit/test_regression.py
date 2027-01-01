@@ -1,5 +1,4 @@
 import json
-import random
 from unittest.mock import Mock
 
 import httpx
@@ -56,9 +55,7 @@ async def test_nested_fixture():
 
 def engine(env):
     reg, keys, sec = Settings().load()
-    e = Engine(
-        reg, "offline", Mock(), Mock(), sec, lambda: 0, random.Random(10), Mock()
-    )
+    e = Engine(reg, "gemini", Mock(), Mock(), lambda: 0)
     return e, next(iter(keys.values()))
 
 
@@ -71,7 +68,7 @@ async def test_bytes_not_tokens(env):
     from unittest.mock import AsyncMock
 
     e, c = engine(env)
-    e.ready = {"a"}
+    e.ready = {"gemini"}
     e.reg.targets[0].context = 4096
     e.provider.complete = AsyncMock(return_value={"choices": []})
     req = Request.model_validate(
@@ -89,15 +86,9 @@ async def test_bytes_not_tokens(env):
     assert e.provider.complete.await_count == 1
 
 
-def test_fast_profile(env):
-    reg, _, _ = Settings(mode="ollama", profile="fast").load()
-    assert [t.model for t in reg.targets if t.active] == ["gemma3:4b"]
-    assert reg.aliases["chat-fast"] == ["small"]
-
-
 async def test_too_long(env):
     e, c = engine(env)
-    e.ready = {"a"}
+    e.ready = {"gemini"}
     e.reg.targets[0].context = 4096
     req = Request.model_validate(
         MIN | dict(messages=[dict(role="user", content="abc " * 5000)])
@@ -147,7 +138,7 @@ async def test_boundary_and_fallback(env):
     from tests.conftest import TOOL
 
     e, c = engine(env)
-    e.ready = {"a", "c"}
+    e.ready = {"gemini"}
 
     def count(t, r, material):
         assert material.count("never_run") == 1 and "max_tokens" not in material
@@ -160,21 +151,10 @@ async def test_boundary_and_fallback(env):
     e.reg.targets[0].context = 398
     await Run(e, c, req, "x").execute()
     e.reg.targets[0].context = 397
-    await Run(e, c, req, "y").execute()
-    assert [a.args[0].id for a in e.provider.complete.await_args_list] == ["a", "c"]
-    e.ready = {"a"}
     with pytest.raises(Fault) as error:
         await Run(e, c, req, "z").execute()
     assert error.value.code == "context_length_exceeded"
-    assert e.provider.complete.await_count == 2
-
-
-def test_server_profile(env):
-    assert Settings(isolated_lab=True).urls() == {
-        "fixture": "http://127.0.0.1:18111/v1"
-    }
-    with pytest.raises(ValueError):
-        Settings(mode="offline", profile="fast").load()
+    assert e.provider.complete.await_count == 1
 
 
 def test_default_reserve():

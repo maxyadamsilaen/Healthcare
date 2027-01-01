@@ -6,8 +6,9 @@ from uuid import uuid4
 
 import httpx
 
+from clinical.agent import EXTRACT, Router
 from clinical.api import PATH, create
-from clinical.config import Settings
+from clinical.config import MODELS, Settings
 from scripts.results import runtime
 
 NOTES = json.loads(Path(__file__).with_name("synthetic.json").read_text())
@@ -71,18 +72,46 @@ RESULTS = [
 AUTH = {"Authorization": "Bearer CALLER_SENTINEL"}
 
 
-def envelope(value=None, mode="offline", trace="from_request"):
+class Simulation(Router):
+    async def choose(self, specs, control):
+        return EXTRACT, "scripted"
+
+
+def health(mode="gemini", simulated=True):
+    return dict(
+        mode=mode,
+        provider=mode,
+        model=MODELS.get(mode, "bad"),
+        simulated=simulated,
+        processing="cloud",
+    )
+
+
+def stack_app():
+    cfg = Settings(_env_file=None)
+    cfg._test_database = True
+    return create(cfg)
+
+
+def scripted_app():
+    cfg = Settings(_env_file=None)
+    cfg._test_database = True
+    return create(cfg, router=Simulation)
+
+
+def envelope(value=None, mode="gemini", trace="from_request", simulated=True):
     return dict(
         model="chat-fast",
         gateway_metadata=dict(
             request_id=str(uuid4()),
             mode=mode,
-            simulated=mode == "offline",
+            simulated=simulated,
+            provider=mode,
             trace=trace,
             attempts=1,
             fallback=False,
-            model="synthetic-small" if mode == "offline" else "gemma3:4b",
-            deployment="a" if mode == "offline" else "small",
+            model=MODELS[mode],
+            deployment=mode,
         ),
         choices=[
             dict(
@@ -101,7 +130,8 @@ class Stub:
         self.posts = []
         self.calls = []
         self.response = None
-        self.mode = "offline"
+        self.mode = "gemini"
+        self.simulated = True
         self.ready = True
         self.alias = "chat-fast"
 
@@ -111,8 +141,9 @@ class Stub:
             return httpx.Response(
                 200,
                 json={
-                    "/health": dict(mode=self.mode),
-                    "/health/readiness": dict(ready=self.ready),
+                    "/health": health(self.mode, self.simulated),
+                    "/health/readiness": health(self.mode, self.simulated)
+                    | dict(ready=self.ready),
                     "/v1/models": dict(data=[dict(id=self.alias)]),
                 }[req.url.path],
             )
@@ -139,22 +170,30 @@ class Stub:
 
 @asynccontextmanager
 async def harness(
-    stub=None, slots=1, router=None, repository=None, clock=time.monotonic, **options
+    stub=None,
+    slots=1,
+    router=Simulation,
+    repository=None,
+    allow=lambda note: True,
+    clock=time.monotonic,
+    **options,
 ):
     cfg = Settings(
         _env_file=None,
         **(
             dict(
                 ai_backend_api_key="CALLER_SENTINEL",
-                **{k.lower(): v for k, v in runtime("offline").items()},
+                **{k.lower(): v for k, v in runtime("test").items()},
                 llm_gateway_api_key="GATEWAY_SENTINEL",
             )
             | options
         ),
     )
+    cfg._test_database = repository is None
     app = create(
         cfg,
-        httpx.MockTransport(stub.handle) if stub else None,
+        allow=allow,
+        transport=httpx.MockTransport(stub.handle) if stub else None,
         clock=clock,
         test_slots=slots,
         router=router,

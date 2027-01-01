@@ -9,9 +9,23 @@ import pytest
 
 @pytest.fixture
 def env(monkeypatch):
-    for k in ["CLIENT_A_KEY", "CLIENT_B_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"]:
+    for k in ["CLIENT_A_KEY", "CLIENT_B_KEY", "GEMINI_API_KEY"]:
         monkeypatch.setenv(k, "test-" + k)
-    monkeypatch.setenv("MODE", "offline")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_FREE_TIER_CONFIRMED", "true")
+    monkeypatch.setenv("OPENAI_ENABLED", "false")
+    for k in (
+        "MODE",
+        "PROFILE",
+        "GEMINI_MODEL",
+        "OPENAI_MODEL",
+        "LLM_REQUIRE_LOCAL_PROCESSING",
+        "ALLOW_CLOUD",
+        "ISOLATED_LAB",
+        "GROQ_FREE_CONFIRMED",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(k, raising=False)
 
 
 @asynccontextmanager
@@ -58,15 +72,13 @@ async def lab(env):
 
     from gateway.infrastructure.settings import Settings
     from gateway.interface.api import create
-    from tests.fixtures.provider import fixture
+    from tests.fixtures.provider import Relay, fixture
 
     mock = fixture(True)
     async with serve(mock) as base, AsyncExitStack() as stack:
 
         async def launch(settings=None, port=None):
-            app = create(
-                settings or Settings(), os.environ["TEST_DSN"], {"fixture": base}
-            )
+            app = create(settings or Settings(), os.environ["TEST_DSN"], Relay(base))
             url = await stack.enter_async_context(serve(app))
             return app, url
 

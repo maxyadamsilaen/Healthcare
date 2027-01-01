@@ -1,4 +1,3 @@
-import json
 import socket
 from uuid import uuid4
 
@@ -7,7 +6,6 @@ import httpx
 import pytest
 
 from gateway.infrastructure.audit import Repository
-from gateway.infrastructure.settings import Settings
 from tests.conftest import MIN, PATH
 
 
@@ -45,63 +43,23 @@ async def test_database(lab):
 
 
 async def test_retry_http(lab, caplog):
-    for code, expected in [(429, 200), (503, 200), (401, 502), (400, 400)]:
+    for code, expected in [(429, 429), (503, 502), (401, 502), (400, 400)]:
         lab.m.actions.append(code)
         before = len(lab.m.calls)
         res = await lab.a.post(
             PATH, json=MIN | dict(messages=[dict(role="user", content="SENTINEL")])
         )
         assert res.status_code == expected
-        assert len(lab.m.calls) - before == (2 if expected == 200 else 1)
+        assert len(lab.m.calls) - before == 1
         await lab.s.audit.flush()
         detail = await lab.a.get("/requests/" + res.headers["x-request-id"])
         assert "SENTINEL" not in caplog.text + res.text + detail.text
         assert len(detail.json()["attempts"]) == len(lab.m.calls) - before
+        assert detail.json()["attempt_count"] == 1 and detail.json()["retry"] == 0
+        assert detail.json()["fallback"] is False
+        if code == 429:
+            assert res.headers["retry-after"] == "3"
     assert (await lab.a.post(PATH, json=MIN | dict(model="private"))).status_code == 404
-
-
-async def test_transport(env):
-    from gateway.infrastructure.sdk import Adapter
-
-    attempts = []
-
-    def handler(request):
-        attempts.append(request)
-        if request.url.path == "/api/show":
-            return httpx.Response(200, json={"capabilities": ["completion"]})
-        return httpx.Response(
-            200,
-            json=dict(
-                id="x",
-                model="x",
-                object="chat.completion",
-                created=1,
-                choices=[
-                    dict(
-                        index=0,
-                        finish_reason="stop",
-                        message=dict(role="assistant", content="ok"),
-                    )
-                ],
-            ),
-        )
-
-    for mode in ("cloud_free", "ollama"):
-        cfg = Settings(mode=mode, allow_cloud=True, groq_free_confirmed=True)
-        reg, _, keys = cfg.load()
-        adapter = Adapter(cfg.urls(), keys, httpx.MockTransport(handler))
-        try:
-            ready = await adapter.probe(reg)
-            assert ready == ({"small"} if mode == "ollama" else {"free", "groq"})
-            for t in reg.targets:
-                await adapter.complete(t, dict(messages=MIN["messages"]), 10)
-                req = attempts[-1]
-                assert str(req.url) == cfg.urls()[t.endpoint] + "/chat/completions"
-                assert req.headers["authorization"] == "Bearer " + keys[t.credential]
-                assert json.loads(req.content)["model"] == t.model
-        finally:
-            await adapter.close()
-    assert len(attempts) == 6
 
 
 def test_egress():
@@ -109,19 +67,6 @@ def test_egress():
 
     with socket.socket() as s, pytest.raises(SocketConnectBlockedError):
         s.connect(("192.0.2.1", 443))
-
-
-async def test_compare(lab):
-    from examples.client import compare
-
-    lab.m.actions.append(400)
-    rows = await compare(lab.a)
-    assert "error" in rows[0] and rows[1]["model"] == "synthetic-large"
-    rows = await compare(lab.a)
-    assert [row["model"] for row in rows] == ["synthetic-small", "synthetic-large"]
-    assert len(lab.m.calls) == 4 and all(
-        call[1]["messages"] == MIN["messages"] for call in lab.m.calls
-    )
 
 
 def test_mapping():
@@ -165,7 +110,7 @@ async def test_probe_failure(lab):
 
     from gateway.interface.api import ready
 
-    lab.s.adapter.urls["fixture"] = "http://127.0.0.1:0/v1"
+    lab.s.adapter.secrets.clear()
     assert not await ready(SimpleNamespace(state=lab.s))
 
 

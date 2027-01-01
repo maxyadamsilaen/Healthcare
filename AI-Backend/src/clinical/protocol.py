@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
+from .config import MODELS
 from .models import ClinicalNoteResult
 
 
@@ -79,24 +80,21 @@ class InvalidOutput(Failure):
         self.reason = reason
 
 
-def content(body, ids, mode, *, routing=False):
+def content(body, ids, mode, *, routing=False, simulated=False):
     try:
         meta = body["gateway_metadata"]
         ids.capture(meta["request_id"])
         if (
             meta["trace"] != ids.trace
             or meta["mode"] != mode
-            or meta["simulated"] is not (mode == "offline")
+            or meta["simulated"] is not simulated
+            or meta["provider"] != mode
             or body["model"] != "chat-fast"
             or type(meta["attempts"]) is not int
             or meta["attempts"] != 1
             or meta["fallback"] is not False
-            or (meta["model"], meta["deployment"])
-            not in (
-                (("synthetic-small", "a"), ("synthetic-small", "b"))
-                if mode == "offline"
-                else (("gemma3:4b", "small"),)
-            )
+            or meta["model"] != MODELS[mode]
+            or meta["deployment"] != mode
         ):
             raise ValueError()
         choices = body["choices"]

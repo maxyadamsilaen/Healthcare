@@ -122,11 +122,6 @@ class Router(Model):
         yield {"messageStop": {"stopReason": "tool_use"}}
 
 
-class Simulation(Router):
-    async def choose(self, specs, control):
-        return EXTRACT, "scripted"
-
-
 def create_agent(op, router):
     @tool
     async def metadata_extraction() -> dict:
@@ -174,7 +169,7 @@ def create_agent(op, router):
 
 
 async def run(op, factory=None):
-    router = (factory or (Simulation if op.cfg.simulated else Router))(op)
+    router = (factory or Router)(op)
     agent = create_agent(op, router)
     try:
         await agent.invoke_async("Begin.")

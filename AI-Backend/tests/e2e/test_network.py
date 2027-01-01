@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from scripts.results import runtime
 from tests.support import AUTH, NOTES, RESULTS, envelope, post
+from tests.support import health as metadata
 
 
 @asynccontextmanager
@@ -37,11 +38,11 @@ async def test_retry_only_third():
 
     @stub.get("/health")
     async def health():
-        return {"mode": "offline"}
+        return metadata()
 
     @stub.get("/health/readiness")
     async def ready():
-        return {"ready": True}
+        return metadata() | {"ready": True}
 
     @stub.get("/v1/models")
     async def models():
@@ -65,19 +66,19 @@ async def test_retry_only_third():
                 [
                     sys.executable,
                     "-c",
-                    "from pytest_socket import socket_allow_hosts; socket_allow_hosts(['127.0.0.1','::1'],allow_unix_socket=True); import uvicorn; uvicorn.run('clinical.api:create',factory=True,fd="
+                    "from pytest_socket import socket_allow_hosts; socket_allow_hosts(['127.0.0.1','::1'],allow_unix_socket=True); import uvicorn; uvicorn.run('tests.support:scripted_app',factory=True,fd="
                     + str(sock.fileno())
                     + ",access_log=False,log_level='error')",
                 ],
                 pass_fds=[sock.fileno()],
                 env={
-                    "PYTHONPATH": "src",
-                    **runtime("offline"),
+                    "PYTHONPATH": "src:.",
+                    **runtime("test"),
                     "PATH": os.environ["PATH"],
                     "LLM_GATEWAY_BASE_URL": url,
                     "AI_BACKEND_API_KEY": "CALLER_SENTINEL",
                     "LLM_GATEWAY_API_KEY": "GATEWAY_SENTINEL",
-                    "LLM_EXPECTED_GATEWAY_MODE": "offline",
+                    "LLM_EXPECTED_GATEWAY_MODE": "gemini",
                 },
             )
             try:

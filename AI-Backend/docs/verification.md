@@ -1,3 +1,29 @@
+# Verifikasi migrasi cloud
+
+1 Januari 2027 WIB, main pada 0d2577a0ad3823047d5cb4799f30af0e3213207d dengan perubahan lokal belum di-commit. Python 3.11.18, Strands 1.71.0, asyncpg 0.32.0 dan PostgreSQL 17.12. Baseline salinan HEAD terisolasi lulus 203, satu warning. Kombinasi 96,29% dan kritis 96,08%.
+
+Dari root dengan UV_OFFLINE=1, RESULTS_PORT=55453 dan LAB_TEST_PORT=55452, make -C AI-Backend verify lulus 224 kasus unik (93 unit, 129 integrasi, 2 E2E), nol gagal atau skip. Satu peringatan pytest-socket pada uji pemblokiran. Ruff, format dan mypy lulus. Coverage statement 97,67%, branch 91,23%, gabungan 96,37% dan kelompok kritis 96,16%. Subset test-store 40 dan verify-quality 49 lulus. Kontrak dan skenario ada di [matriks](test-matrix.md).
+
+Migrasi baru dua kali pada instalasi kosong dan upgrade salinan sintetis di port 55451. Rollback transaksi diuji sebelum penerapan. Sebanyak 67 hasil simulasi dan 1 hasil asal lokal lama dipertahankan, termasuk UUID, fingerprint dan jumlah percobaan. Replay 200 tanpa Gateway, melanjutkan operasi lama yang terinterupsi ditolak 409. Database lama pengguna tidak disentuh.
+
+verify-stack-test lulus, sesi test-a15ac100-3fda-4839-93d4-1ff5fd63197e. SDK Strands, LiteLLM dan kedua DB nyata. Semua jawaban inferensi berasal dari stub HTTP. Ada 7 routing, 7 ekstraksi, 5 simpan, 5 hasil unik, 5 replay dan 0 audit hilang. Median ms dari benchmark-provider untuk lima operasi termasuk retry kasus ketiga adalah 45,72 routing, 68,98 ekstraksi, 0,29 validasi, 18,44 transaksi, 298,30 handler dan 303,55 klien. Nilai antar lapisan bertumpuk. P95 tidak dihitung. Token sintetis tidak mengukur konsumsi vendor.
+
+| Kasus | Aturan kontrol cocok | Latensi klien stub (ms, dibulatkan) | Kualitas Gemini |
+|---|---:|---:|---|
+| demo-a | 9/9 | 409 | NOT RUN |
+| demo-b | 9/9 | 194 | NOT RUN |
+| demo-c | 8/8 | 1172 | NOT RUN |
+| demo-d | 8/8 | 304 | NOT RUN |
+| demo-e | 10/10 | 145 | NOT RUN |
+
+smoke-gemini-free berhenti di pemeriksaan lokal free_tier_unconfirmed. Key aman belum terpasang. Gemini live BLOCKED, nol generasi. OpenAI live NOT RUN, nol generasi. Tidak ada pengukuran biaya vendor. Laporan lokal di reports/cloud-*-final.log, reports/session-test-*.json dan reports/quality-controls.json, diabaikan Git.
+
+---
+
+## Arsip sebelum migrasi
+
+Bagian di bawah menyimpan bukti historis. Profil, instruksi, perintah dan kesimpulannya tidak berlaku untuk runtime sekarang. Prompt Codex_Local_LLM_Gateway.md di root juga merupakan acuan historis.
+
 # Verifikasi kuota, benchmark dan kualitas
 
 31 Desember 2026 WIB. Branch main, HEAD 9cd33f1de86335c23df7cd42fb0ae069074c7a57. Awalnya bersih. Baseline lama dijalankan dari salinan file terlacak dengan port tes dipisahkan. Kolom akhir mengukur checkout dengan perubahan lokal. Angka 47,186 detik dari laporan terdahulu tetap tercatat di arsip bawah. Tidak ada commit, reset database bersama atau pemasangan model.

@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import agent
+from .demo import permitted
 from .prompt import AGENT_PROMPT_V2, CLINICAL_EXTRACTION_SYSTEM_PROMPT, CORRECTIONS
 from .protocol import Correlation, Failure, InvalidOutput, content, validate
 from .repository import Identity, Snapshot
@@ -17,7 +18,7 @@ CLINICAL_NOTE_SCHEMA = json.loads(
 
 def payload(cfg, text, ids, remaining):
     budget = min(
-        25000 if cfg.llm_expected_gateway_mode == "offline" else 45000,
+        45000,
         int(remaining * 1000) - 500,
     )
     if budget <= 0:
@@ -43,7 +44,7 @@ def payload(cfg, text, ids, remaining):
             caller_feature="metadata_extraction",
             client_trace_id=ids.trace,
             client_request_id=ids.request,
-            require_local_processing=True,
+            require_local_processing=False,
             fallback_strategy="none",
             retry=0,
             timeout_ms=budget,
@@ -148,7 +149,11 @@ class Operation:
         if self.clock() >= self.cutoff:
             raise Failure(504, "gateway_timeout")
         raw = content(
-            body, current, self.cfg.llm_expected_gateway_mode, routing=routing
+            body,
+            current,
+            self.cfg.llm_expected_gateway_mode,
+            routing=routing,
+            simulated=self.cfg.simulated,
         )
         if not current.gateway or current.gateway in self.seen:
             raise Failure(502, "gateway_error")
@@ -207,6 +212,7 @@ class Operation:
             or s.execution != self.ids.execution
             or s.mode != self.cfg.llm_expected_gateway_mode
             or s.model != self.model
+            or s.model != self.cfg.vendor_model
             or s.schema != "de-v1"
             or s.language != self.note.language
             or s.owner != Identity.bind(self.cfg, self.note, self.ids.operation)
@@ -234,7 +240,8 @@ class Operation:
 
 
 class Extractor:
-    def __init__(self, gateway, clock, repo, slots=1, router=None):
+    def __init__(self, gateway, clock, repo, slots=1, router=None, allow=permitted):
+        self.allow = allow
         self.gateway, self.clock, self.repo, self.router = gateway, clock, repo, router
         self.available = asyncio.Semaphore(slots)
         self.capacity = slots + 1
@@ -285,6 +292,8 @@ class Extractor:
             event.set()
 
     async def _new(self, note, owner, ids, end):
+        if not self.allow(note):
+            raise Failure(403, "synthetic_demo_only")
         if self.capacity <= 0:
             raise Failure(429, "extraction_busy", "2")
         self.capacity -= 1

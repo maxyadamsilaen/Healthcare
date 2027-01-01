@@ -1,11 +1,7 @@
 import asyncio
-import random
-import shutil
-from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-import yaml
 
 from gateway.domain.contracts import Fault, Request
 from gateway.domain.policy import authenticate, validate
@@ -71,67 +67,58 @@ def test_invalid(extra):
         Request.model_validate(MIN | extra)
 
 
-def test_settings(env, tmp_path, monkeypatch):
-    cfg = Settings()
-    assert cfg.mode == "offline"
-    reg, keys, secrets = cfg.load()
-    assert set(secrets) == {"MOCK_A", "MOCK_B"}
-    client = authenticate(keys, "Bearer test-CLIENT_A_KEY")
-    assert client.id == "client-a"
-    client.active = False
-    for key in ["", "Bearer test-CLIENT_A_KEY", "invalid"]:
-        with pytest.raises(Fault) as e:
-            authenticate(keys, key)
-        assert e.value.status == 401
-    shutil.copytree("config", tmp_path / "c")
-    cfg = Settings(config_dir=tmp_path / "c")
-    file = cfg.config_dir / "clients.example.yaml"
-    with file.open("a") as f:
-        f.write(
-            "- {id: third, key: THIRD, active: true, aliases: [chat-auto], audit: false}\n"
-        )
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "offline",
+        "mock",
+        "fixture",
+        "ollama",
+        "groq",
+        "openrouter",
+        "cloud_free",
+        "other",
+    ],
+)
+def test_removed(env, monkeypatch, mode):
+    monkeypatch.setenv("LLM_PROVIDER", mode)
     with pytest.raises(ValueError):
-        cfg.load()
-    monkeypatch.setenv("THIRD", "test-CLIENT_A_KEY")
-    with pytest.raises(ValueError):
-        cfg.load()
-    monkeypatch.setenv("THIRD", "thirdkey")
-    assert cfg.load()[1]["thirdkey"].id == "third"
-    file.write_text("[")
-    with pytest.raises(yaml.YAMLError):
-        cfg.load()
-    for update in [dict(limit=0), dict(deadline=-1)]:
-        with pytest.raises(ValueError):
-            type(reg).model_validate(reg.model_dump() | update)
-    for refs in [["chat-fast"], ["absent"], []]:
-        reg.aliases["chat-fast"] = refs
-        with pytest.raises(ValueError):
-            validate(reg, [], {}, "offline", False, False)
-    reg.aliases["chat-fast"] = ["a"]
-    reg.targets.append(reg.targets[0])
-    with pytest.raises(ValueError):
-        validate(reg, [], {}, "offline", False, False)
+        Settings()
 
 
-def test_cost_policy(env, monkeypatch):
-    cfg = Settings(mode="cloud_free", allow_cloud=True)
+@pytest.mark.parametrize(
+    "k,v",
+    [
+        ("MODE", "offline"),
+        ("PROFILE", "fast"),
+        ("GEMINI_MODEL", "x"),
+        ("LLM_REQUIRE_LOCAL_PROCESSING", "true"),
+    ],
+)
+def test_conflict(env, monkeypatch, k, v):
+    monkeypatch.setenv(k, v)
     with pytest.raises(ValueError):
-        cfg.load()
-    cfg.groq_free_confirmed = True
-    reg, keys, sec = cfg.load()
-    for model in ("paid", "openrouter/free:online", "unknown:free"):
-        reg.targets[0].model = model
+        Settings()
+
+
+def test_settings(env, monkeypatch):
+    import os
+
+    reg, keys, sec = Settings().load()
+    clients = list(keys.values())
+    assert authenticate(keys, "Bearer " + next(iter(keys))) == clients[0]
+    for cs in (
+        [*clients, clients[0]],
+        [clients[0], clients[1].model_copy(update=dict(key=clients[0].key))],
+    ):
         with pytest.raises(ValueError):
-            validate(reg, [], sec, "cloud_free", True, True)
-    monkeypatch.delenv("GROQ_API_KEY")
+            validate(reg, cs, os.environ, "gemini")
+    reg.targets[0].model = "other"
     with pytest.raises(ValueError):
-        cfg.load()
-    reg, _, _ = Settings(mode="ollama").load()
-    reg.targets[1].model = "wrong:cloud"
-    with pytest.raises(ValueError):
-        validate(reg, [], {}, "ollama", False, False)
-    with pytest.raises(ValueError):
-        validate(reg, [], {}, "offline", False, False)
+        validate(reg, clients, os.environ, "gemini")
+    assert list(sec) == ["GEMINI_API_KEY"]
+    monkeypatch.setenv("GEMINI_API_KEY", "test-CLIENT_A_KEY")
+    assert not Settings().load()[2]
 
 
 class Fake:
@@ -139,9 +126,6 @@ class Fake:
         self.calls = []
         self.now = 0.0
         self.actions = []
-
-    async def sleep(self, delay):
-        self.now += delay
 
     async def complete(self, t, payload, timeout):
         self.calls.append((t.id, payload))
@@ -162,13 +146,10 @@ def run(env):
         fake = Fake()
         engine = Engine(
             reg,
-            "offline",
+            "gemini",
             fake,
             Mock(),
-            sec,
             lambda: fake.now,
-            random.Random(1),
-            fake.sleep,
         )
         engine.ready = {t.id for t in reg.targets}
         return Run(
@@ -188,7 +169,7 @@ def run(env):
 @pytest.mark.parametrize(
     "opts,extra,status",
     [
-        ({"timeout_ms": 30001}, {}, 422),
+        ({"timeout_ms": 45001}, {}, 422),
         ({}, dict(model="CHAT-auto"), 404),
         ({}, dict(tools=[TOOL]), 400),
         ({}, dict(stream=True), 400),
@@ -201,7 +182,6 @@ def run(env):
 async def test_exclusion(run, opts, extra, status):
     r = run(opts, extra)
     for t in r.e.reg.targets:
-        t.local = False
         t.caps = []
         t.context = 500
         if status == 503:
@@ -212,131 +192,57 @@ async def test_exclusion(run, opts, extra, status):
 
 
 @pytest.mark.parametrize(
-    "action,expected",
+    "opts",
     [
-        (Fault(429, "throttled"), 2),
-        (TimeoutError(), 2),
-        (Fault(502, "connection"), 2),
-        (Fault(502, "transient"), 2),
-        (Fault(400, "provider_input"), 1),
-        (Fault(502, "provider_auth"), 1),
-        (ValueError(), 1),
-        (Fault(429, "throttled", 32), 1),
+        {"retry": 1},
+        {"fallback_strategy": "auto"},
+        {"fallback_strategy": "specified", "fallback_models": ["chat-fast"]},
     ],
 )
-async def test_retry(run, action, expected):
-    r = run()
-    r.e.provider.actions = [action]
-    if expected == 1:
-        with pytest.raises(Fault):
-            await r.execute()
-    else:
+async def test_no_retry(run, opts):
+    r = run(opts)
+    with pytest.raises(Fault):
         await r.execute()
-        assert 0.1 <= r.e.provider.now <= 0.15 and r.row["usd"] == Decimal("0.06")
-    assert [c[0] for c in r.e.provider.calls] == ["a"] * expected
+    assert not r.e.provider.calls
 
 
 async def test_properties(run):
     for i in range(32):
-        r = run({"retry": i % 2})
-        e = r.e
-        e.reg.limit = 1 + i % 4
-        e.reg.targets[0].active = False
-        e.reg.targets[1].priority = 3
-        e.rng.seed(i)
-        e.provider.actions = [Fault(502, "transient")] * 5
+        r = run()
+        r.e.provider.actions = [Fault(502, "transient")] * 5
         with pytest.raises(Fault):
             await r.execute()
-        assert 0 < len(e.provider.calls) <= e.reg.limit and all(
-            t != "a" for t, _ in e.provider.calls
-        )
+        assert len(r.e.provider.calls) == 1
         row = {}
         account(
             row,
-            {
-                "prompt_tokens": i - 10,
-                "completion_tokens": i,
-                "prompt_tokens_details": {"cached_tokens": i},
-                "completion_tokens_details": {"reasoning_tokens": i},
-            },
-            e.reg.targets[0],
+            dict(
+                prompt_tokens=i - 10,
+                completion_tokens=i,
+                prompt_tokens_details={"cached_tokens": i},
+            ),
         )
-        assert min(row.values()) >= 0
-        if i >= 10:
-            assert row["usd"] == Decimal((i - 10) * 3 + i * 15) / 1000000
-        else:
-            assert "usd" not in row
-    t = e.reg.targets[0]
-    t.input_rate = None
-    row = {}
-    account(row, None, t)
-    assert row == {}
-    account(row, {"prompt_tokens": 0, "completion_tokens": 1}, t)
-    assert row == dict(inputs=0, outputs=1)
-
-
-async def test_limits(run):
-    r = run({"retry": 0})
-    e = r.e
-    reg = e.reg
-    reg.limit = 7
-    reg.failovers = reg.fallbacks = 3
-    for i in range(5):
-        name = f"d{i}"
-        reg.targets.append(
-            reg.targets[0].model_copy(
-                update=dict(
-                    id=name,
-                    model="synthetic-small" if i < 2 else name,
-                    priority=5 + i,
-                    credential=name,
-                )
-            )
+        assert (
+            ("inputs" in row) == (i >= 10)
+            and row["cached"] == row["outputs"] == i
+            and "usd" not in row
         )
-        e.ready.add(name)
-        e.secrets[name] = name
-        reg.aliases["chat-auto"].append(name)
-    e.provider.actions = [Fault(502, "transient")] * 8
-    with pytest.raises(Fault):
-        await r.execute()
-    assert len(e.provider.calls) == 7
-    assert [a["kind"] for a in r.row["attempts"]].count("failover") == 3
-    for opts, order in [
-        ({"fallback_strategy": "none"}, "a"),
-        ({"fallback_strategy": "specified", "fallback_models": ["chat-smart"]}, "ac"),
-        ({}, "abc"),
-    ]:
-        r = run(opts | dict(retry=0))
-        r.e.provider.actions = [Fault(502, "transient")] * 6
-        with pytest.raises(Fault):
-            await r.execute()
-        assert "".join(t for t, _ in r.e.provider.calls) == order
-    r = run()
-    r.e.reg.aliases["chat-auto"].append("a")
-    r.e.reg.failovers = 0
-    await r.execute()
-    assert r.row["skips"] == {"a": "duplicate", "b": "budget"}
-    r = run()
-    for t in r.e.reg.targets:
-        t.quota = 1
-        r.e.used[t.id] = 1
-    with pytest.raises(Fault) as exc:
-        await r.execute()
-    assert exc.value.status == 429 and not r.e.provider.calls
 
 
-async def test_cancel(run):
+@pytest.mark.parametrize(
+    "exc,status",
+    [(asyncio.CancelledError(), None), (RuntimeError(), 502), (TimeoutError(), 504)],
+)
+async def test_cancel(run, exc, status):
     r = run()
-    r.e.sleep = AsyncMock(side_effect=asyncio.CancelledError)
-    r.e.provider.actions = [Fault(429, "throttled")]
-    with pytest.raises(asyncio.CancelledError):
+    r.e.provider.actions = [exc]
+    with pytest.raises(Fault if status else asyncio.CancelledError) as failure:
         await r.execute()
-    assert r.row["status"] == "cancelled" and len(r.e.provider.calls) == 1
-    r = run()
-    r.end = 0
-    with pytest.raises(Fault):
-        await r.execute()
-    assert not r.e.provider.calls
+    if status:
+        assert failure.value.status == status
+    else:
+        assert r.row["status"] == "cancelled"
+    assert len(r.e.provider.calls) == 1 and r.closed
 
 
 async def test_locked(run):
@@ -402,12 +308,11 @@ async def test_stream_boundaries(run):
 
     for failure, code in [(None, "unfinished_stream"), (TimeoutError(), "timeout")]:
         r = run(extra={"stream": True})
-        r.e.provider.actions = [Fault(502, "connection"), stream(failure)]
+        r.e.provider.actions = [stream(failure)]
         with pytest.raises(Fault) as err:
             await r.execute()
         assert err.value.code == code and [call[0] for call in r.e.provider.calls] == [
-            "a",
-            "a",
+            "gemini"
         ]
         assert r.closed and r.row["status"] == "failed"
 
@@ -420,7 +325,6 @@ async def test_deadline_and_priority(run):
         await r.execute()
     assert err.value.status == 504 and not r.e.provider.calls
     r = run()
-    r.e.reg.limit = 1
     r.e.provider.actions = [Fault(502, "transient")]
     with pytest.raises(Fault):
         await r.execute()
@@ -428,14 +332,11 @@ async def test_deadline_and_priority(run):
     selections = []
     for text in ("Laut", "海", "Ocean"):
         r = run(extra=dict(messages=[dict(role="user", content=text)]))
-        r.e.reg.targets[0].priority = 2
         await r.execute()
         selections.append(r.e.provider.calls[0][0])
         assert r.e.provider.calls[0][1]["messages"] == [dict(role="user", content=text)]
-    assert selections == ["b"] * 3
-
-
-def test_duplicate_principal(env):
-    reg, keys, sec = Settings().load()
-    with pytest.raises(ValueError):
-        validate(reg, list(keys.values()) * 2, sec, "offline", False, False)
+    assert selections == ["gemini"] * 3
+    r = run()
+    r.e.clock = lambda: 100
+    with pytest.raises(Fault):
+        await r.execute()

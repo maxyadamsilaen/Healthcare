@@ -5,8 +5,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev && useradd -m gateway
 COPY src src
 COPY config config
-COPY tests/fixtures tests/fixtures
-COPY tests/__init__.py tests/__init__.py
+COPY scripts/doctor.py scripts/doctor.py
 ENV PATH="/app/.venv/bin:$PATH" PYTHONPATH="/app/src:/app" CONTAINER=true
 USER gateway
-CMD ["uvicorn","gateway.interface.api:create","--factory","--host","0.0.0.0","--no-access-log","--log-level","warning"]
+CMD ["python","scripts/doctor.py","serve","container"]

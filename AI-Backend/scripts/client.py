@@ -1,14 +1,33 @@
 """Server-side sequential example. Only operational metadata goes to stdout."""
 
 import argparse
-import json
 import os
+import sys
 import time
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
 from dotenv import dotenv_values
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from clinical.config import MODELS
+from clinical.demo import permitted
+from clinical.models import ClinicalNoteIn, ClinicalNoteResult
+from clinical.protocol import decode
+
+
+def approved(raw):
+    notes = decode(raw)
+    if not isinstance(notes, list):
+        notes = [notes]
+    if not notes or not all(
+        permitted(ClinicalNoteIn.model_validate(note)) for note in notes
+    ):
+        raise ValueError()
+    return notes
 
 
 def outcome(response, operation):
@@ -36,26 +55,29 @@ def outcome(response, operation):
             or int(h["x-extraction-attempts"]) > int(h["x-operation-attempts-used"])
         ):
             raise ValueError()
-        result = response.json()
-        if (
-            not isinstance(result, dict)
-            or set(result)
-            != {
-                "symptoms",
-                "medications",
-                "allergies_or_warnings",
-                "follow_up_actions",
-                "uncertainty_flags",
+        provider, model = h["x-provider"], h["x-provider-model"]
+        if provider not in MODELS:
+            legacy = {
+                "offline": ("synthetic-small", "true"),
+                "ollama": ("gemma3:4b", "false"),
             }
-            or not all(isinstance(v, list) for v in result.values())
-        ):
+            if (
+                legacy.get(provider) != (model, h["x-simulated"])
+                or h["x-save-status"] != "already_saved"
+                or h["x-extraction-attempts"] != "0"
+                or h["x-agent-model-calls"] != "0"
+            ):
+                raise ValueError()
+        elif MODELS[provider] != model:
             raise ValueError()
+        result = decode(response.content)
+        ClinicalNoteResult.model_validate(result)
         return h["x-save-status"], result
     except (KeyError, ValueError):
         return "unverified", None
 
 
-def process(client, notes, operation=None):
+def process(client, notes, operation=None, *, stop_on_failure=False):
     records = []
     for index, note in notes:
         key = operation or uuid4()
@@ -82,6 +104,10 @@ def process(client, notes, operation=None):
                 index,
                 response.status_code,
                 status,
+                "provider",
+                h["x-provider"] if value else "unknown",
+                "model",
+                h["x-provider-model"] if value else "unknown",
                 "simulated",
                 h["x-simulated"] if value else "unknown",
                 "extractions",
@@ -95,6 +121,8 @@ def process(client, notes, operation=None):
                 "seconds",
                 round(time.monotonic() - start, 3),
             )
+            if response.status_code == 429 or (stop_on_failure and value is None):
+                break
         except httpx.TransportError:
             print(
                 index,
@@ -103,6 +131,8 @@ def process(client, notes, operation=None):
                 "seconds",
                 round(time.monotonic() - start, 3),
             )
+            if stop_on_failure:
+                break
     return records
 
 
@@ -115,13 +145,14 @@ def main():
         "--port", type=int, default=int(os.getenv("BACKEND_PORT", "8001"))
     )
     args = parser.parse_args()
+    try:
+        notes = approved(args.file.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        parser.error("Only reviewed synthetic samples are allowed")
     secret = (
         os.getenv("AI_BACKEND_API_KEY")
         or dotenv_values(".env", interpolate=False)["AI_BACKEND_API_KEY"]
     )
-    notes = json.loads(args.file.read_text())
-    if not isinstance(notes, list):
-        notes = [notes]
     items = list(enumerate(notes, 1))
     if args.index is not None:
         items = [pair for pair in items if pair[0] == args.index]
@@ -133,7 +164,7 @@ def main():
         trust_env=False,
         timeout=60,
     ) as client:
-        records = process(client, items, args.key)
+        records = process(client, items, args.key, stop_on_failure=True)
         if any(r["result"] is None for r in records):
             raise SystemExit(1)
 

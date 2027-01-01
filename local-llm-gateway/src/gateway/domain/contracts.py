@@ -106,10 +106,10 @@ class Options(Strict):
     caller_app: Name | None = None
     caller_feature: Name | None = None
     labels: dict[Name, Name] = Field(default_factory=dict, max_length=8)
-    fallback_strategy: Literal["auto", "specified", "none"] = "auto"
+    fallback_strategy: Literal["auto", "specified", "none"] = "none"
     fallback_models: list[Name] = Field(default_factory=list, max_length=3)
     require_local_processing: bool = False
-    retry: int = Field(1, ge=0, le=1)
+    retry: int = Field(0, ge=0, le=1)
     timeout_ms: int | None = Field(None, gt=0, le=600000)
 
 
