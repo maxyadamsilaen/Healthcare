@@ -98,6 +98,19 @@ class Guard:
                 )
                 if extraction:
                     ids.timing["total"] = self.clock() - start
+                    ids.timing["remaining"] = max(
+                        0, self.cfg.request_deadline_seconds - ids.timing["total"]
+                    )
+                    if ids.state != "NEW":
+                        headers.extend(
+                            [
+                                (b"x-operation-attempts-used", str(ids.used).encode()),
+                                (b"x-operation-status", ids.state.encode()),
+                            ]
+                        )
+                    headers.append(
+                        (b"x-action-sources", ",".join(ids.sources).encode())
+                    )
                     headers.extend(
                         [
                             (b"x-operation-id", str(ids.operation).encode()),
@@ -257,6 +270,7 @@ def create(
                             name: {"type": "integer"}
                             for name in (
                                 "X-Extraction-Attempts",
+                                "X-Operation-Attempts-Used",
                                 "X-Agent-Model-Calls",
                                 "X-Saved-Attempts",
                                 "X-Save-Calls",
@@ -267,12 +281,18 @@ def create(
                             "enum": ["saved", "already_saved"],
                         },
                         "X-Simulated": {"type": "boolean"},
+                        "Server-Timing": {"type": "string"},
+                        "X-Action-Sources": {"type": "string"},
+                        "X-Operation-Status": {"type": "string"},
                         "X-Action-Source": {"type": "string"},
                         "X-All-Empty": {"type": "boolean"},
                     }.items()
                 }
             },
             409: {"description": "Operation conflict"},
+            429: {
+                "description": "Operation active or capacity exceeded. Respect Retry-After."
+            },
             502: {"description": "Protocol failure or exhausted attempts"},
             503: {"description": "Store or gateway unavailable"},
             504: {"description": "Deadline exceeded"},

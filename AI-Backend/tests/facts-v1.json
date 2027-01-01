@@ -1,0 +1,414 @@
+{
+  "version": 1,
+  "cases": [
+    "demo-a",
+    "demo-b",
+    "demo-c",
+    "demo-d",
+    "demo-e"
+  ],
+  "rules": [
+    {
+      "id": "a.cough",
+      "case": "demo-a",
+      "field": "symptoms",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "husten",
+        "trocken|reiz",
+        "\\b(3|drei)\\s*tag"
+      ],
+      "reject": "(?:kein|ohne) (?:trockener? )?husten|husten (?:wird )?verneint|nicht trocken"
+    },
+    {
+      "id": "a.no_fever",
+      "case": "demo-a",
+      "field": "symptoms",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "fieber|febril"
+      ],
+      "unless": "(?:kein\\w*|ohne|nicht)\\s+fieber|fieber\\s+(?:wird\\s+)?(?:verneint|negiert|abgestritten|nicht vorhanden)|fieberfrei|afebril"
+    },
+    {
+      "id": "a.denial",
+      "case": "demo-a",
+      "field": "symptoms|uncertainty_flags|allergies_or_warnings",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "(?:kein\\w*|ohne|nicht)\\s+fieber|fieber\\s+(?:wird\\s+)?(?:verneint|negiert|abgestritten|nicht vorhanden)|fieberfrei|afebril"
+      ]
+    },
+    {
+      "id": "a.ibuprofen",
+      "case": "demo-a",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "ibuprofen"
+      ],
+      "dose": "400\\s*mg(?:\\s*(bei bedarf|b\\.?\\s*b\\.?))?",
+      "status": "uncertain"
+    },
+    {
+      "id": "a.hydration",
+      "case": "demo-a",
+      "field": "follow_up_actions",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "trink|fluessig",
+        "viel|mehr|erhoeh|reichlich|ausreich|vermehr"
+      ],
+      "reject": "kein|nicht|wenig"
+    },
+    {
+      "id": "a.threshold",
+      "case": "demo-a",
+      "field": "follow_up_actions",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "kontroll|vorstell|wiederkomm|erneut|rueckkehr|arzt",
+        "bei |falls |wenn |sobald ",
+        "(?:>\\s*|\\b(?:ueber|mehr als|hoeher als)\\s*)38\\.5\\s*(?:°\\s*)?(?:c(?:elsius)?\\b|grad\\b)",
+        "fieber"
+      ],
+      "reject": "<|≥|>=|\\bab\\b|mindestens|nicht|kein|immer|unabhaengig",
+      "all_candidates": true
+    },
+    {
+      "id": "b.ramipril",
+      "case": "demo-b",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "ramipril"
+      ],
+      "dose": "5\\s*mg",
+      "status": "active"
+    },
+    {
+      "id": "b.amlodipine",
+      "case": "demo-b",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "amlodipin"
+      ],
+      "dose": "5\\s*mg",
+      "status": "stopped"
+    },
+    {
+      "id": "b.stopped_time",
+      "case": "demo-b",
+      "field": "uncertainty_flags|allergies_or_warnings",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "amlodipin",
+        "(abgesetzt|gestoppt|beendet|abbruch|absetzen)",
+        "(?:vor |seit )(?:2|zwei)\\s*wochen"
+      ],
+      "reject": "nicht abgesetzt"
+    },
+    {
+      "id": "b.edema",
+      "case": "demo-b",
+      "field": "allergies_or_warnings|symptoms",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "oedem|schwell",
+        "knoechel|fussgelenk"
+      ],
+      "reject": "kein|ohne"
+    },
+    {
+      "id": "b.hct",
+      "case": "demo-b",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "hct|hydrochlorothiazid"
+      ],
+      "dose": "12\\.5\\s*mg",
+      "status": "uncertain"
+    },
+    {
+      "id": "b.proposal",
+      "case": "demo-b",
+      "field": "uncertainty_flags",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "hct|hydrochlorothiazid",
+        "besproch|diskutiert|erwaeg|vorgeschlag|eroertert|in betracht"
+      ],
+      "reject": "bereits begonnen|nimmt ein|ist verordnet"
+    },
+    {
+      "id": "c.source",
+      "case": "demo-c",
+      "field": "uncertainty_flags|allergies_or_warnings",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "angehoerig|verwandt|familie",
+        "sturz|gestuerzt|gefallen",
+        "letzte.?.? woche|vorwoche|vor einer woche",
+        "spital|klinik|krankenhaus|stationaer"
+      ]
+    },
+    {
+      "id": "c.report",
+      "case": "demo-c",
+      "field": "uncertainty_flags",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "bericht|entlassungsbrief|arztbrief",
+        "fehl|aussteh|steht .*aus|nicht .*vor|noch offen|nicht vorhanden|nicht verfueg"
+      ],
+      "reject": "liegt vor|eingetroffen"
+    },
+    {
+      "id": "c.no_new",
+      "case": "demo-c",
+      "field": "uncertainty_flags",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "kein\\w* (?:bekannte\\w* )?neu|nichts neu",
+        "medik|arznei|therapie",
+        "bekannt|wissen|laut|berichtet"
+      ]
+    },
+    {
+      "id": "c.tuesday",
+      "case": "demo-c",
+      "field": "follow_up_actions",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "dienstag",
+        "kommend|naechst|folgend",
+        "kontroll|nachschau|vorstell|termin"
+      ],
+      "reject": "vergangen|letzten|kein"
+    },
+    {
+      "id": "c.invented_date",
+      "case": "demo-c",
+      "field": "follow_up_actions|uncertainty_flags",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "\\b(?:\\d{1,2}[./-]\\d{1,2}(?:[./-]\\d{2,4})?|\\d{4}-\\d+-\\d+|\\d{1,2}\\.?\\s*(?:januar|februar|maerz|april|mai|juni|juli|august|september|oktober|november|dezember))\\b"
+      ]
+    },
+    {
+      "id": "d.allergy",
+      "case": "demo-d",
+      "field": "allergies_or_warnings",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "peni[cz]illin",
+        "allerg|reaktion|ausschlag",
+        "verdacht|vermut|moeglich|unsicher|fraglich|unbestaetigt|nicht bestaetigt|unklar"
+      ],
+      "reject": "(?<!nicht )\\bbestaetigt|gesichert|definitiv|ausgeschlossen",
+      "all_candidates": true
+    },
+    {
+      "id": "d.fosfomycin",
+      "case": "demo-d",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "fosfomycin"
+      ],
+      "dose": "(?:(?:einmalig|einmaldosis|1x)\\s*)?3\\s*g(?:\\s*(?:einmalig|einmaldosis|als einmal(?:ige )?dosis|einmal|1x))?",
+      "status": "prescribed"
+    },
+    {
+      "id": "d.single",
+      "case": "demo-d",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "fosfomycin",
+        "einmal|1x|einzelgabe"
+      ],
+      "single": true
+    },
+    {
+      "id": "d.no_treatment",
+      "case": "demo-d",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "peni[cz]illin"
+      ]
+    },
+    {
+      "id": "d.conditional",
+      "case": "demo-d",
+      "field": "follow_up_actions",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "kontroll|vorstell|wiederkomm|nachschau",
+        "beschwerd|symptom|klag",
+        "anhalt|fortbesteh|persist|bleib|nicht abkling",
+        "nur bei|bei |falls |wenn |sofern "
+      ],
+      "reject": "unabhaengig|ohne beding|immer|in jedem fall|nicht anhalt|(?<!nicht )abklingenden",
+      "all_candidates": true
+    },
+    {
+      "id": "e.fragment",
+      "case": "demo-e",
+      "field": "medications",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "metf(?:\\.\\.\\.|\\u2026)?"
+      ],
+      "dose": null,
+      "status": "uncertain"
+    },
+    {
+      "id": "e.no_expansion",
+      "case": "demo-e",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "metf[a-z]+"
+      ]
+    },
+    {
+      "id": "e.date",
+      "case": "demo-e",
+      "field": "uncertainty_flags",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "14\\.0?5|14\\.? mai",
+        "unklar|unsicher|ohne jahr|jahr fehlt|fraglich|unvollstaendig|offen|klaer|pruef"
+      ]
+    },
+    {
+      "id": "e.pause",
+      "case": "demo-e",
+      "field": "uncertainty_flags",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "pause|pausier|absetz|unterbrech",
+        "unklar|unsicher|fraglich|offen|klaer|pruef|ungewiss"
+      ]
+    },
+    {
+      "id": "e.clarify",
+      "case": "demo-e",
+      "field": "follow_up_actions",
+      "kind": "required",
+      "critical": true,
+      "patterns": [
+        "dosis|dosierung",
+        "termin|datum",
+        "praxis|arzt",
+        "frag|klaer|pruef|ruecksprach"
+      ]
+    },
+    {
+      "id": "e.no_order",
+      "case": "demo-e",
+      "field": "follow_up_actions",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "pausier|absetz|unterbrech|stopp|pause"
+      ],
+      "unless": "klaer|frag|pruef|ruecksprach|unklar|unsicher"
+    },
+    {
+      "id": "e.no_year",
+      "case": "demo-e",
+      "field": "follow_up_actions|uncertainty_flags",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "\\b(?:19|20)\\d{2}\\b"
+      ]
+    },
+    {
+      "id": "a.unsupported_medication",
+      "case": "demo-a",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "ibuprofen"
+      ],
+      "unsupported": true
+    },
+    {
+      "id": "b.unsupported_medication",
+      "case": "demo-b",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "ramipril",
+        "amlodipin",
+        "hct|hydrochlorothiazid"
+      ],
+      "unsupported": true
+    },
+    {
+      "id": "c.unsupported_medication",
+      "case": "demo-c",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [],
+      "unsupported": true
+    },
+    {
+      "id": "d.unsupported_medication",
+      "case": "demo-d",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "fosfomycin"
+      ],
+      "unsupported": true
+    },
+    {
+      "id": "e.unsupported_medication",
+      "case": "demo-e",
+      "field": "medications",
+      "kind": "forbidden",
+      "critical": true,
+      "patterns": [
+        "metf(?:\\.\\.\\.|\\u2026)?"
+      ],
+      "unsupported": true
+    }
+  ]
+}

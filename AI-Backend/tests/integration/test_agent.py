@@ -14,7 +14,7 @@ from clinical.config import Settings
 from clinical.extraction import Operation
 from clinical.models import ClinicalNoteIn
 from clinical.prompt import (
-    AGENT_PROMPT_V1,
+    AGENT_PROMPT_V2,
     CLINICAL_EXTRACTION_SYSTEM_PROMPT,
     CORRECTIONS,
 )
@@ -67,7 +67,9 @@ class Decisions(Stub):
 
 
 async def rows(r):
-    return await inspect_rows("offline", [UUID(r.headers["x-operation-id"])])
+    return await inspect_rows(
+        "offline", [UUID(r.headers["x-operation-id"])], caller="CALLER_SENTINEL"
+    )
 
 
 @pytest.mark.parametrize(
@@ -102,9 +104,15 @@ async def test_loop(n, limit, ok, monkeypatch, caplog):
         )
     assert r.status_code == (200 if ok else 502)
     assert int(r.headers["x-extraction-attempts"]) == n == len(stub.extracts)
-    assert int(r.headers["x-agent-model-calls"]) == n + int(ok) == len(stub.routes)
+    assert int(r.headers["x-agent-model-calls"]) == n == len(stub.routes)
     assert int(r.headers["x-save-calls"]) == int(ok)
-    assert r.headers["x-action-source"] == "model_selected"
+    assert r.headers["x-action-source"] == (
+        "policy_enforced" if ok else "model_selected"
+    )
+    assert r.headers["x-action-sources"].split(",") == ["model_selected"] * n + [
+        "policy_enforced"
+    ] * int(ok)
+    assert int(r.headers["x-operation-attempts-used"]) == n
     ((sdk, op, router),) = agents
     assert isinstance(sdk, Agent) and router.cycles == n + int(ok) + 1
     assert sdk.messages[-1]["content"] == [{"text": "END"}]
@@ -128,9 +136,9 @@ async def test_loop(n, limit, ok, monkeypatch, caplog):
     ] * (n - 1) + (["VALID", "SAVED"] if ok else ["EXHAUSTED"])
     assert [x["latest"]["status"] for x in stub.routes] == ["READY"] + [
         "RETRYABLE_INVALID"
-    ] * (n - 1) + ["VALID"] * int(ok)
+    ] * (n - 1)
     assert [x["latest"]["remaining"] for x in stub.routes] == [
-        limit - i for i in range(len(expected))
+        limit - i for i in range(n)
     ]
     for route in stub.routes:
         assert sorted(x["name"] for x in route["tools"]) == [EXTRACT, SAVE]
@@ -160,7 +168,7 @@ async def test_loop(n, limit, ok, monkeypatch, caplog):
                 name="next_action", strict=True, schema=agent.ACTION_SCHEMA
             )
             assert (
-                data["messages"][0]["content"] == AGENT_PROMPT_V1
+                data["messages"][0]["content"] == AGENT_PROMPT_V2
                 and "SENTINEL" not in req.content.decode()
             )
     for i, body in enumerate(stub.extracts):
@@ -182,7 +190,7 @@ async def test_loop(n, limit, ok, monkeypatch, caplog):
         assert (
             str(db[0]["gateway_request_id"])
             == r.headers["x-gateway-request-id"]
-            == stub.ids[-2]
+            == stub.ids[-1]
         )
     else:
         assert (
@@ -223,7 +231,7 @@ async def test_bad_action(action):
         ("stop", result(), 200),
         ("finish", result(), 200),
         (SAVE, "{}", 502),
-        ("shell", RESULTS[0], 502),
+        ("shell", "{}", 502),
     ],
 )
 async def test_policy(action, raw, status):
@@ -232,7 +240,7 @@ async def test_policy(action, raw, status):
     )
     async with harness(stub, router=Router) as (c, _):
         r = await post(c)
-    assert r.status_code == status and len(stub.posts) == 3
+    assert r.status_code == status and len(stub.posts) == (2 if status == 200 else 3)
     assert len(await rows(r)) == int(status == 200) == int(r.headers["x-save-calls"])
     if status == 200:
         assert (
@@ -243,10 +251,11 @@ async def test_policy(action, raw, status):
 
 def test_snapshot():
     assert (
-        hashlib.sha256(AGENT_PROMPT_V1.encode()).hexdigest()
-        == "0639f520719ec749433f73bd3cb3aebffb831ceefb929eae27e72f490c858d85"
+        hashlib.sha256(AGENT_PROMPT_V2.encode()).hexdigest()
+        == "9316c53224b1ad97f8720cc115f25c41d5857932d272c8aaa33fc2b142414070"
     )
-    assert agent.proposal("Done", True) == (SAVE, "policy_enforced")
+    with pytest.raises(Failure):
+        agent.proposal("Done")
     for limit in (-1, 0, 11):
         with pytest.raises(ValidationError):
             Settings(extraction_max_attempts=limit)
@@ -334,9 +343,11 @@ async def test_batch():
             200,
             200,
         ]
-        assert len(stub.extracts) == 17 and len(stub.routes) == 22 - int(mixed)
+        assert len(stub.extracts) == 17 and len(stub.routes) == 17
         db = await inspect_rows(
-            "offline", [UUID(r.headers["x-operation-id"]) for r in replies]
+            "offline",
+            [UUID(r.headers["x-operation-id"]) for r in replies],
+            caller="CALLER_SENTINEL",
         )
         assert len({x["result_id"] for x in db}) == 5 - int(mixed)
         for i, r in enumerate(replies):
@@ -357,6 +368,7 @@ async def test_guard_and_stream():
             ids,
             ex.clock() + 55,
         )
+        await ex.repo.claim(op.owner, ids)
         router = Simulation(op)
         specs = [{"name": EXTRACT}, {"name": SAVE}]
         with pytest.raises(Failure):
@@ -366,7 +378,7 @@ async def test_guard_and_stream():
                 fn()
 
         async def events():
-            return [e async for e in router.stream([], specs, AGENT_PROMPT_V1)]
+            return [e async for e in router.stream([], specs, AGENT_PROMPT_V2)]
 
         assert [next(iter(e)) for e in await events()] == [
             "messageStart",
@@ -487,25 +499,22 @@ async def test_failed_final_routing():
     )
     async with harness(stub, router=Router) as (c, _):
         r = await post(c)
-        assert r.status_code == 504 and not await rows(r)
+        assert r.status_code == 200 and len(await rows(r)) == 1
+        assert len(stub.routes) == 1 and r.headers["x-save-calls"] == "1"
         assert r.headers["x-gateway-request-id"] == stub.ids[1]
         assert (
-            r.headers["x-agent-model-calls"] == "2"
+            r.headers["x-agent-model-calls"] == "1"
             and r.headers["x-extraction-attempts"] == "1"
         )
 
 
-async def test_protocol_after_validation():
+async def test_protocol_after_invalid():
     stub = Stub()
 
     async def respond(req):
         n = len(stub.posts)
         body = envelope(
-            {"action": EXTRACT}
-            if n == 1
-            else {"action": SAVE}
-            if n == 3
-            else RESULTS[0]
+            {"action": EXTRACT} if n == 1 else {"action": SAVE} if n == 3 else {}
         )
         if n == 3:
             body["gateway_metadata"]["trace"] = str(uuid4())
@@ -556,7 +565,7 @@ async def test_safe_regeneration(invalid):
         assert r.status_code == 200 and r.json() == RESULTS[2]
         assert (
             len(stub.extracts) == 2
-            and len(stub.routes) == 3
+            and len(stub.routes) == 2
             and len(await rows(r)) == 1
         )
         assert "SENTINEL" not in json.dumps(stub.extracts[-1]) + json.dumps(stub.routes)

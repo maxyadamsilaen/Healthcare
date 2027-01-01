@@ -8,7 +8,7 @@ from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent
 from strands.models.model import Model
 from strands.tools.executors import SequentialToolExecutor
 
-from .prompt import AGENT_PROMPT_V1
+from .prompt import AGENT_PROMPT_V2
 from .protocol import Failure, decode
 
 EXTRACT = "metadata_extraction"
@@ -26,28 +26,13 @@ def protocol():
     return Failure(502, "agent_protocol_error")
 
 
-def proposal(text, valid):
-    # A deliberate stop after validation is a workflow error. Corrupt JSON is not.
-    if valid and text.strip().lower() in (
-        "stop",
-        "done",
-        "finish",
-        "end_turn",
-        "saved",
-    ):
-        return SAVE, "policy_enforced"
+def proposal(text):
     try:
-        data = decode(text.encode())
+        if decode(text.encode()) == {"action": EXTRACT}:
+            return EXTRACT, "model_selected"
     except (ValueError, RecursionError):
-        raise protocol() from None
-    if not isinstance(data, dict) or set(data) != {"action"}:
-        raise protocol()
-    action = data["action"]
-    if valid and action in (EXTRACT, "stop", "finish", "end_turn"):
-        return SAVE, "policy_enforced"
-    if action != (SAVE if valid else EXTRACT):
-        raise protocol()
-    return action, "model_selected"
+        pass
+    raise protocol()
 
 
 class Router(Model):
@@ -93,14 +78,14 @@ class Router(Model):
             ),
             schema=ACTION_SCHEMA,
         )
-        return proposal(text, control["status"] == "VALID")
+        return proposal(text)
 
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
         op = self.op
         self.cycles += 1
         if (
             self.cycles > op.limit + 2
-            or system_prompt != AGENT_PROMPT_V1
+            or system_prompt != AGENT_PROMPT_V2
             or sorted(s["name"] for s in tool_specs or []) != [EXTRACT, SAVE]
         ):
             raise protocol()
@@ -115,7 +100,11 @@ class Router(Model):
         if self.cycles > op.limit + 1:
             raise protocol()
         try:
-            action, source = await self.choose(tool_specs, control)
+            if op.state == "VALID":
+                op.check_snapshot()
+                action, source = SAVE, "policy_enforced"
+            else:
+                action, source = await self.choose(tool_specs, control)
         except (Failure, TimeoutError) as exc:
             # A later SDK cycle may wrap provider exceptions. Keep only the public error.
             op.fail(
@@ -124,6 +113,7 @@ class Router(Model):
             raise
         op.guard(action)
         op.ids.source = source
+        op.ids.sources.append(source)
         use = {"name": action, "toolUseId": str(uuid4())}
         self.pending = {**use, "input": {}}
         yield {"contentBlockStart": {"start": {"toolUse": use}}}
@@ -134,7 +124,7 @@ class Router(Model):
 
 class Simulation(Router):
     async def choose(self, specs, control):
-        return (SAVE if control["status"] == "VALID" else EXTRACT), "scripted"
+        return EXTRACT, "scripted"
 
 
 def create_agent(op, router):
@@ -145,13 +135,13 @@ def create_agent(op, router):
 
     @tool
     async def save_result() -> dict:
-        """Persist the current validated snapshot immediately after VALID. Takes no data. Never call before VALID or after a terminal status."""
+        """Backend policy only. Persist the validated snapshot immediately after VALID. Takes no data."""
         return await op.persist_validated_snapshot()
 
     agent = Agent(
         model=router,
         tools=[metadata_extraction, save_result],
-        system_prompt=AGENT_PROMPT_V1,
+        system_prompt=AGENT_PROMPT_V2,
         tool_executor=SequentialToolExecutor(),
         callback_handler=None,
         retry_strategy=None,

@@ -34,6 +34,8 @@ async def test_mapping(status, code, expected, caplog):
     )
     async with harness(stub) as (c, _):
         r = await post(c, NOTE | dict(text="SECRET_SENTINEL"))
+        if code == "incompatible":
+            assert r.json()["error"]["code"] == "gateway_configuration_error"
         assert r.status_code == expected and len(stub.posts) == 1
         assert (
             "SENTINEL" not in caplog.text + r.text
@@ -169,6 +171,8 @@ async def test_health_auth(caplog):
     repo = AsyncMock()
     repo.__aenter__.return_value = repo
     repo.find.return_value = None
+    repo.claim.return_value = None
+    repo.reserve.side_effect = lambda owner, ids: setattr(ids, "used", ids.used + 1)
     repo.save.side_effect = lambda s, *args: Stored(
         uuid4(), s.document, s.gateway, s.attempts, "saved"
     )
@@ -203,7 +207,7 @@ async def test_health_auth(caplog):
                 json.loads(req.content)["gateway_options"]["timeout_ms"] == 45000
                 for req in stub.posts
             )
-            and len(stub.posts) == 3
+            and len(stub.posts) == 2
         )
 
 

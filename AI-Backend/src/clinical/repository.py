@@ -2,8 +2,9 @@
 
 import asyncio
 import hmac
+import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -45,6 +46,9 @@ class Snapshot:
     gateway: UUID
     model: str
     validated: datetime
+    execution: UUID
+    mode: str
+    schema: str = "de-v1"
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,7 @@ class Stored:
     gateway: UUID
     attempts: int
     status: str = "already_saved"
+    transaction_seconds: float | None = None
 
     def result(self):
         return ClinicalNoteResult.model_validate_json(self.document)
@@ -106,7 +111,7 @@ class Repository:
     async def __aenter__(self):
         self.pool = await asyncpg.create_pool(
             host="127.0.0.1",
-            port=55434,
+            port=self.cfg.results_port,
             database=self.name,
             user=self.user,
             password=self.cfg.results_password.get_secret_value(),
@@ -131,6 +136,16 @@ class Repository:
             raise unavailable()
         async with self.pool.acquire(timeout=1.5) as db:
             identity = await db.fetchrow("""SELECT current_database(), current_user,
+            has_schema_privilege('clinical','USAGE') AND
+            NOT has_schema_privilege('clinical','CREATE') AND
+            NOT has_any_column_privilege('clinical.extraction_results','UPDATE') AND
+            NOT (SELECT bool_or(has_column_privilege('clinical.extraction_operations',c,'UPDATE'))
+              FROM unnest(ARRAY['principal_id','operation_id','fingerprint','mode','attempt_limit','created_at']) c) AND
+            has_table_privilege('clinical.extraction_operations','SELECT') AND
+            has_table_privilege('clinical.extraction_operations','INSERT') AND
+            NOT has_table_privilege('clinical.extraction_operations','DELETE,TRUNCATE,UPDATE') AND
+            (SELECT bool_and(has_column_privilege('clinical.extraction_operations',c,'UPDATE'))
+              FROM unnest(ARRAY['used','state','execution','lease_until','error_code','error_status','updated_at']) c) AND
             has_table_privilege('clinical.extraction_results','SELECT') AND
             has_table_privilege('clinical.extraction_results','INSERT') AND NOT
             has_table_privilege('clinical.extraction_results','UPDATE,DELETE,TRUNCATE')""")
@@ -154,37 +169,174 @@ class Repository:
         except Exception:
             raise unavailable() from None
 
-    async def _insert(self, s, result_id):
-        owner = s.owner
-        async with self.connection() as db, db.transaction():
+    @asynccontextmanager
+    async def transaction(self):
+        try:
+            async with self.connection() as db, db.transaction():
+                yield db
+        except Failure:
+            raise
+        except Exception:
+            raise unavailable() from None
+
+    async def claim(self, owner, ids, *, waiting=False):
+        keys = (owner.principal, owner.operation)
+        async with self.transaction() as db:
+            await db.execute(
+                """INSERT INTO clinical.extraction_operations
+              (principal_id,operation_id,fingerprint,mode,attempt_limit,state,execution,lease_until)
+              VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6,clock_timestamp()+interval '60 seconds')
+              ON CONFLICT DO NOTHING""",
+                *keys,
+                owner.fingerprint,
+                self.cfg.llm_expected_gateway_mode,
+                self.cfg.extraction_max_attempts,
+                ids.execution,
+            )
             row = await db.fetchrow(
-                WRITE,
-                result_id,
+                """SELECT *, lease_until>clock_timestamp() AS held
+              FROM clinical.extraction_operations WHERE principal_id=$1 AND operation_id=$2 FOR UPDATE""",
+                *keys,
+            )
+            if not hmac.compare_digest(row["fingerprint"], owner.fingerprint):
+                raise Failure(409, "idempotency_conflict")
+            ids.used, ids.limit, ids.state = (
+                row["used"],
+                row["attempt_limit"],
+                row["state"],
+            )
+            if ids.state == "SAVED":
+                stored = checked(await db.fetchrow(READ, *keys), owner)
+                if not stored:
+                    raise unavailable()
+                return stored
+            if ids.state in ("EXHAUSTED", "SPENT", "FATAL"):
+                raise Failure(row["error_status"], row["error_code"])
+            if waiting and ids.state == "INTERRUPTED":
+                raise Failure(
+                    row["error_status"],
+                    row["error_code"],
+                    "2" if row["error_status"] == 429 else None,
+                )
+            if row["execution"] == ids.execution:
+                return None
+            if row["held"]:
+                raise Failure(429, "operation_busy", "2")
+            if ids.used == ids.limit:
+                await db.execute(
+                    """UPDATE clinical.extraction_operations SET state='SPENT',error_status=503,
+                error_code='quota_uncertain',execution=NULL,lease_until=NULL,updated_at=clock_timestamp()
+                WHERE principal_id=$1 AND operation_id=$2""",
+                    *keys,
+                )
+                ids.state = "SPENT"
+            else:
+                await db.execute(
+                    """UPDATE clinical.extraction_operations SET state='ACTIVE',execution=$3,
+                    lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp(),error_status=NULL,error_code=NULL
+                    WHERE principal_id=$1 AND operation_id=$2""",
+                    *keys,
+                    ids.execution,
+                )
+                ids.state = "ACTIVE"
+                return None
+        raise Failure(503, "quota_uncertain")
+
+    async def reserve(self, owner, ids):
+        async with self.transaction() as db:
+            used = await db.fetchval(
+                """UPDATE clinical.extraction_operations SET used=used+1,updated_at=clock_timestamp()
+                WHERE principal_id=$1 AND operation_id=$2 AND execution=$3 AND fingerprint=$4 AND used=$5
+                AND state='ACTIVE' AND used<attempt_limit AND lease_until>clock_timestamp() RETURNING used""",
                 owner.principal,
                 owner.operation,
+                ids.execution,
                 owner.fingerprint,
-                s.language,
-                s.document,
-                s.attempts,
-                s.trace,
-                s.gateway,
-                s.model,
-                self.cfg.llm_expected_gateway_mode,
-                self.cfg.simulated,
-                s.validated,
+                ids.used,
             )
-            if row is None:
-                stored = checked(
-                    await db.fetchrow(READ, owner.principal, owner.operation), owner
-                )
-                if (
-                    not stored
-                    or stored.result()
-                    != ClinicalNoteResult.model_validate_json(s.document)
-                ):
-                    raise Failure(409, "idempotency_conflict")
-            else:
-                stored = checked(row, owner, "saved")
+            if used is None:
+                raise Failure(409, "execution_expired")
+        ids.used = used
+
+    async def interrupt(self, owner, ids, exc):
+        if ids.used == ids.limit:
+            state = "EXHAUSTED" if exc.code == "invalid_model_output" else "SPENT"
+        elif exc.status in (422, 502) and not exc.transient:
+            state = "FATAL"
+        else:
+            state = "INTERRUPTED"
+        async with self.transaction() as db:
+            updated = await db.fetchval(
+                """UPDATE clinical.extraction_operations SET state=$4,error_status=$5,error_code=$6,
+             execution=NULL,lease_until=NULL,updated_at=clock_timestamp()
+             WHERE principal_id=$1 AND operation_id=$2 AND execution=$3 AND state='ACTIVE'
+             AND lease_until>clock_timestamp() RETURNING state""",
+                owner.principal,
+                owner.operation,
+                ids.execution,
+                state,
+                exc.status,
+                exc.code,
+            )
+            if updated:
+                ids.state = updated
+
+    async def _insert(self, s, result_id):
+        async with self.connection() as db:
+            start = time.monotonic()
+            async with db.transaction():
+                stored = await self._write(db, s, result_id)
+            return replace(stored, transaction_seconds=time.monotonic() - start)
+
+    async def _write(self, db, s, result_id):
+        owner = s.owner
+        finalized = await db.fetchval(
+            """UPDATE clinical.extraction_operations SET state='SAVED',
+            execution=NULL,lease_until=NULL,updated_at=clock_timestamp()
+            WHERE principal_id=$1 AND operation_id=$2 AND execution=$3 AND fingerprint=$4
+            AND used=$5 AND mode=$6 AND state='ACTIVE' AND lease_until>clock_timestamp() RETURNING used""",
+            owner.principal,
+            owner.operation,
+            s.execution,
+            owner.fingerprint,
+            s.attempts,
+            s.mode,
+        )
+        if not finalized:
+            existing = checked(
+                await db.fetchrow(READ, owner.principal, owner.operation), owner
+            )
+            if existing and existing.result() == ClinicalNoteResult.model_validate_json(
+                s.document
+            ):
+                return existing
+            raise Failure(409, "execution_expired")
+        row = await db.fetchrow(
+            WRITE,
+            result_id,
+            owner.principal,
+            owner.operation,
+            owner.fingerprint,
+            s.language,
+            s.document,
+            s.attempts,
+            s.trace,
+            s.gateway,
+            s.model,
+            self.cfg.llm_expected_gateway_mode,
+            self.cfg.simulated,
+            s.validated,
+        )
+        if row is None:
+            stored = checked(
+                await db.fetchrow(READ, owner.principal, owner.operation), owner
+            )
+            if not stored or stored.result() != ClinicalNoteResult.model_validate_json(
+                s.document
+            ):
+                raise Failure(409, "idempotency_conflict")
+        else:
+            stored = checked(row, owner, "saved")
         return stored
 
     async def save(self, snapshot, end, clock):

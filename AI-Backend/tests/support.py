@@ -33,7 +33,7 @@ RESULTS = [
         ["Trockener Husten seit drei Tagen"],
         [med("Ibuprofen", "400mg bei Bedarf", "uncertain")],
         actions=["Viel trinken", "Wiedervorstellung bei Fieber > 38.5 C"],
-        flags=["Anwendung offen"],
+        flags=["Anwendung offen", "Fieber verneint"],
     ),
     result(
         meds=[
@@ -42,11 +42,15 @@ RESULTS = [
             med("HCT", "12.5mg", "uncertain"),
         ],
         warnings=["Knöchelödeme"],
-        flags=["Umstellung nur besprochen"],
+        flags=["HCT Umstellung nur besprochen", "Amlodipin vor zwei Wochen abgesetzt"],
     ),
     result(
         actions=["Nachkontrolle am kommenden Dienstag"],
-        flags=["Bericht fehlt", "Keine neuen Arzneien bekannt laut Angehörigem"],
+        flags=[
+            "Angehöriger berichtet Sturz mit Spitalsaufenthalt letzte Woche",
+            "Entlassungsbericht fehlt",
+            "Keine neuen Arzneien bekannt laut Angehörigem",
+        ],
     ),
     result(
         meds=[med("Fosfomycin", "3g einmalig", "prescribed")],

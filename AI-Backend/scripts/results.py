@@ -11,7 +11,8 @@ from uuid import UUID
 import asyncpg
 from dotenv import dotenv_values
 
-file = Path(".results.env")
+port = int(os.getenv("RESULTS_PORT", "55434"))
+file = Path(".results.env" if port == 55434 else f".run/results-{port}.env")
 
 
 def secrets_file():
@@ -27,12 +28,14 @@ def profile(mode):
 def runtime(mode):
     values = secrets_file()
     return dict(
+        RESULTS_PORT=str(port),
         RESULTS_PASSWORD=values["RUNTIME" + profile(mode).upper()],
         RESULTS_FINGERPRINT_KEY=values["FINGERPRINT_KEY"],
     )
 
 
 def bootstrap():
+    file.parent.mkdir(exist_ok=True, mode=0o700)
     if not file.exists():
         with open(file, "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
             for name in (
@@ -48,6 +51,8 @@ def bootstrap():
         [
             "docker",
             "compose",
+            "--project-name",
+            "healthcare-results" if port == 55434 else f"hc-results-{port}",
             "--env-file",
             str(file),
             "up",
@@ -56,7 +61,11 @@ def bootstrap():
             "--no-recreate",
             "results",
         ],
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+        env={
+            "RESULTS_PORT": str(port),
+            "PATH": os.environ["PATH"],
+            "HOME": os.environ["HOME"],
+        },
         check=True,
     )
 
@@ -64,7 +73,7 @@ def bootstrap():
 async def connect(database, user, password):
     db = await asyncpg.connect(
         host="127.0.0.1",
-        port=55434,
+        port=port,
         user=user,
         database=database,
         password=password,
@@ -128,14 +137,31 @@ async def migrate(mode):
                         "INSERT INTO public.schema_migrations VALUES ($1)", path.name
                     )
             await db.execute(
-                f"GRANT USAGE ON SCHEMA clinical TO {role}; GRANT SELECT, INSERT ON clinical.extraction_results TO {role}"
+                f"GRANT USAGE ON SCHEMA clinical TO {role}; GRANT SELECT, INSERT ON clinical.extraction_results TO {role}; GRANT SELECT, INSERT, UPDATE(used,state,execution,lease_until,error_code,error_status,updated_at) ON clinical.extraction_operations TO {role}"
             )
     finally:
         await db.close()
+    from clinical.config import Settings
+    from clinical.repository import Repository
+
+    cfg = Settings(
+        _env_file=None,
+        llm_expected_gateway_mode=mode,
+        **{k.lower(): value for k, value in runtime(mode).items()},
+    )
+    async with Repository(cfg) as repo:
+        await repo.find()
     print(name, "ready")
 
 
-async def inspect_rows(mode, keys, expected=None):
+async def inspect_rows(mode, keys, expected=None, *, caller):
+    import hmac
+
+    principal = hmac.digest(
+        runtime(mode)["RESULTS_FINGERPRINT_KEY"].encode(),
+        b"principal:" + caller.encode(),
+        "sha256",
+    ).hex()
     suffix = profile(mode)
     db = await connect(
         "healthcare_results" + suffix,
@@ -144,9 +170,10 @@ async def inspect_rows(mode, keys, expected=None):
     )
     try:
         return await db.fetch(
-            "SELECT operation_id, result_id, simulated, attempt_count, gateway_request_id, result=$2::jsonb AS matches FROM clinical.extraction_results WHERE operation_id=ANY($1::uuid[])",
+            "SELECT operation_id, result_id, simulated, attempt_count, gateway_request_id, result=$2::jsonb AS matches FROM clinical.extraction_results WHERE operation_id=ANY($1::uuid[]) AND principal_id=$3",
             keys,
             expected,
+            principal,
         )
     finally:
         await db.close()
@@ -155,7 +182,14 @@ async def inspect_rows(mode, keys, expected=None):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "inspect":
-            rows = asyncio.run(inspect_rows(sys.argv[2], [UUID(sys.argv[3])]))
+            rows = asyncio.run(
+                inspect_rows(
+                    sys.argv[2],
+                    [UUID(sys.argv[3])],
+                    caller=os.getenv("AI_BACKEND_API_KEY")
+                    or dotenv_values(".env", interpolate=False)["AI_BACKEND_API_KEY"],
+                )
+            )
             print("rows", len(rows))
             for row in rows:
                 print(

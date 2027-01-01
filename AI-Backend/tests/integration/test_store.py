@@ -13,7 +13,7 @@ from pydantic import SecretStr
 
 from clinical.api import PATH
 from clinical.models import ClinicalNoteIn
-from clinical.protocol import Failure
+from clinical.protocol import Correlation, Failure
 from clinical.repository import Identity, Snapshot
 from scripts.results import inspect_rows
 from tests.integration.test_agent import Decisions, Router, rows
@@ -29,7 +29,7 @@ async def test_restart_offline():
     headers = key()
     async with harness(stub, router=Router) as (c, _):
         r = await c.post(PATH, json=NOTE, headers=headers)
-        assert r.status_code == 200 and len(stub.posts) == 5
+        assert r.status_code == 200 and len(stub.posts) == 4
         assert r.headers["x-save-status"] == "saved"
         assert len(await rows(r)) == 1
     stub.ready = False
@@ -55,7 +55,7 @@ async def test_restart_offline():
                 PATH, json=NOTE | dict(text="other"), headers=headers
             )
             assert conflict.status_code == 409 and "x-result-id" not in conflict.headers
-            assert len(stub.calls) == 8
+            assert len(stub.calls) == 7
 
 
 async def test_parallel():
@@ -99,6 +99,8 @@ def snapshot(repo):
         uuid4(),
         "synthetic-small",
         datetime.now(UTC),
+        uuid4(),
+        "offline",
     )
 
 
@@ -106,6 +108,10 @@ async def test_db_race_and_privileges():
     async with harness(Stub()) as (_, app):
         repo = app.state.extractor.repo
         s = snapshot(repo)
+        ids = Correlation.fresh()
+        ids.execution = s.execution
+        await repo.claim(s.owner, ids)
+        await repo.reserve(s.owner, ids)
         barrier = asyncio.Barrier(2)
 
         async def insert():
@@ -117,7 +123,14 @@ async def test_db_race_and_privileges():
             "saved",
             "already_saved",
         }
-        assert len(await inspect_rows("offline", [s.owner.operation])) == 1
+        assert (
+            len(
+                await inspect_rows(
+                    "offline", [s.owner.operation], caller="CALLER_SENTINEL"
+                )
+            )
+            == 1
+        )
         assert await repo.find(replace(s.owner, principal="other")) is None
         with pytest.raises(Failure) as err:
             await repo.save(
@@ -159,8 +172,27 @@ async def test_db_race_and_privileges():
             dict(model="gemma3:4b"),
             dict(document="{}"),
         ):
-            with pytest.raises(asyncpg.CheckViolationError):
-                await repo._insert(replace(snapshot(repo), **updates), uuid4())
+            from clinical.repository import WRITE
+
+            bad = replace(snapshot(repo), **updates)
+            async with repo.connection() as db, db.transaction():
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await db.fetchrow(
+                        WRITE,
+                        uuid4(),
+                        bad.owner.principal,
+                        bad.owner.operation,
+                        bad.owner.fingerprint,
+                        bad.language,
+                        bad.document,
+                        bad.attempts,
+                        bad.trace,
+                        bad.gateway,
+                        bad.model,
+                        "offline",
+                        True,
+                        bad.validated,
+                    )
 
 
 @pytest.mark.parametrize(
@@ -195,7 +227,7 @@ async def test_db_faults(case, calls, code, monkeypatch, caplog):
         assert r.status_code == code and len(count) == calls and len(set(count)) == 1
         assert (
             r.headers["x-save-calls"] == "1"
-            and len(stub.routes) == 2
+            and len(stub.routes) == 1
             and len(stub.extracts) == 1
         )
         assert (
@@ -230,7 +262,9 @@ async def test_rollback_and_cancel(monkeypatch):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert not await inspect_rows("offline", [UUID(headers["Idempotency-Key"])])
+        assert not await inspect_rows(
+            "offline", [UUID(headers["Idempotency-Key"])], caller="CALLER_SENTINEL"
+        )
         assert len(stub.posts) == 1 and app.state.extractor.capacity == 2
         assert repo.pool.get_idle_size() == repo.pool.get_size()
 
@@ -292,8 +326,8 @@ async def test_bad_inputs_and_isolation():
 def test_quality():
     from scripts.quality import evaluate
 
-    assert all(evaluate(RESULTS).values())
-    assert not any(evaluate([result() for _ in range(5)]).values())
+    assert evaluate(RESULTS)["status"] == "PASS"
+    assert evaluate([result() for _ in range(5)])["status"] == "FAIL"
 
 
 def test_client_no_false_success(capsys):
@@ -325,6 +359,7 @@ def test_client_no_false_success(capsys):
                         "x-agent-model-calls": "0",
                         "x-save-status": "saved",
                         "x-saved-attempts": "1",
+                        "x-operation-attempts-used": "1",
                     },
                 )
 
@@ -364,7 +399,11 @@ async def test_different_principals_and_display_id(caplog):
             and third.json() != first.json()
         )
     assert "SENTINEL" not in caplog.text + str(first.headers)
-    assert len(await rows(first)) == 2
+    assert len(await rows(first)) == 1
+    own = await inspect_rows(
+        "offline", [UUID(headers["Idempotency-Key"])], caller="OTHER_SENTINEL"
+    )
+    assert len(own) == 1 and str(own[0]["result_id"]) == third.headers["x-result-id"]
 
 
 async def test_lost_reply_after_commit(monkeypatch):
@@ -390,3 +429,63 @@ async def test_lost_reply_after_commit(monkeypatch):
         r = await c.post(PATH, json=NOTE, headers=headers)
         assert r.status_code == 200 and r.headers["x-save-status"] == "already_saved"
         assert len(stub.posts) == len(await rows(r)) == 1
+
+
+async def test_upgrade_populated_schema():
+    """Replay 001 data after applying 002 inside a private rollback-only schema."""
+    from clinical.repository import READ, WRITE, checked
+    from scripts.results import connect, secrets_file
+
+    schema = "upgrade_" + uuid4().hex
+    db = await connect(
+        "healthcare_results_test", "results_owner_test", secrets_file()["OWNER_TEST"]
+    )
+    tx = db.transaction()
+    try:
+        await tx.start()
+        first, second = sorted(Path("migrations").glob("00[12]_*.sql"))
+        await db.execute(first.read_text().replace("clinical", schema))
+        owner = Identity("test", uuid4(), bytes(32))
+        rid = uuid4()
+        gateway = uuid4()
+        await db.fetchrow(
+            WRITE.replace("clinical.", schema + "."),
+            rid,
+            owner.principal,
+            owner.operation,
+            owner.fingerprint,
+            "de",
+            json.dumps(RESULTS[0]),
+            3,
+            uuid4(),
+            gateway,
+            "synthetic-small",
+            "offline",
+            True,
+            datetime.now(UTC),
+        )
+        await db.execute(second.read_text().replace("clinical.", schema + "."))
+        assert tuple(
+            await db.fetchrow(
+                f"SELECT state,used,execution,lease_until FROM {schema}.extraction_operations WHERE principal_id=$1 AND operation_id=$2",
+                owner.principal,
+                owner.operation,
+            )
+        ) == ("SAVED", 3, None, None)
+        stored = checked(
+            await db.fetchrow(
+                READ.replace("clinical.", schema + "."),
+                owner.principal,
+                owner.operation,
+            ),
+            owner,
+        )
+        assert (
+            stored.status == "already_saved"
+            and stored.result_id == rid
+            and stored.gateway == gateway
+        )
+        assert stored.result().model_dump() == RESULTS[0]
+    finally:
+        await tx.rollback()
+        await db.close()

@@ -242,8 +242,8 @@ async def test_fake_clock():
                     ),
                     client,
                 ),
-                chain(ticks, repeat(3)).__next__,
-                AsyncMock(find=AsyncMock(return_value=None)),
+                chain([0, 0, 0, 0], ticks, repeat(3)).__next__,
+                AsyncMock(claim=AsyncMock(return_value=None)),
             )
             if code == 429:
                 await extractor.available.acquire()

@@ -8,8 +8,16 @@ from .models import ClinicalNoteResult
 
 
 class Failure(Exception):
-    def __init__(self, status: int, code: str, retry: str | None = None):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        retry: str | None = None,
+        *,
+        transient: bool = False,
+    ):
         super().__init__(code)
+        self.transient = transient
         self.status, self.code, self.retry = status, code, retry
 
 
@@ -25,6 +33,11 @@ class Correlation:
     timing: dict[str, float] = field(default_factory=dict)
     source: str = "none"
     saves: int = 0
+    used: int = 0
+    limit: int = 10
+    execution: UUID = field(default_factory=uuid4)
+    sources: list[str] = field(default_factory=list)
+    state: str = "NEW"
 
     @classmethod
     def fresh(cls):
@@ -166,4 +179,4 @@ def upstream(status, body, retry):
             raise Failure(503, "gateway_configuration_error")
     if status in (401, 403, 404):
         raise Failure(503, "gateway_configuration_error")
-    raise Failure(502, "gateway_error")
+    raise Failure(502, "gateway_error", transient=status >= 500)

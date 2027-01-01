@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 import httpx
 import jsonschema
 from pytest_socket import socket_allow_hosts
+from quality import assess
 from results import inspect_rows, runtime
 
 from clinical.api import PATH
@@ -46,7 +47,7 @@ def lab(mode, key):
         ["sh", "scripts/lab.sh", mode],
         cwd="../local-llm-gateway",
         env={
-            "LAB_TEST_PORT": os.getenv("LAB_TEST_PORT", "55433"),
+            "LAB_TEST_PORT": os.getenv("LAB_TEST_PORT", "55441"),
             "LAB_KEY": key,
             "PATH": os.environ["PATH"],
             "HOME": os.environ["HOME"],
@@ -150,6 +151,7 @@ def audit(gw, res, seen, mode, note):
             raise TimeoutError("audit")
         time.sleep(0.1)
     assert len(rows) == extraction + decisions
+    entries = []
     features = []
     final = None
     for row in reversed(rows):
@@ -203,6 +205,24 @@ def audit(gw, res, seen, mode, note):
                 "You extract",
             )
         )
+        entries.append(
+            {
+                k: info[k]
+                for k in (
+                    "request_id",
+                    "feature",
+                    "status",
+                    "model",
+                    "deployment",
+                    "simulated",
+                    "duration",
+                    "inputs",
+                    "outputs",
+                    "error",
+                )
+            }
+            | {"provider_ms": attempt["duration"]}
+        )
         features.append(info["feature"])
         if info["feature"] == "metadata_extraction":
             final = rid
@@ -227,13 +247,16 @@ def audit(gw, res, seen, mode, note):
             ["metadata_extraction"] * extraction
             if mode == "offline"
             else ["agent_routing", "metadata_extraction"] * extraction
-            + ["agent_routing"]
         )
 
+    return entries
 
-def main(mode):
+
+def main(mode, deadline=None, evidence=None):
     socket_allow_hosts(["127.0.0.1", "::1"], allow_unix_socket=True)
     assert mode in ("offline", "ollama")
+    if mode == "ollama":
+        assess([], "live")
     notes = json.loads(Path("tests/synthetic.json").read_text())
     assert len(notes) == 5
     key, caller = secrets.token_hex(24), secrets.token_hex(24)
@@ -251,9 +274,15 @@ def main(mode):
         if mode == "offline":
             routing(proc, notes)
         with backend(mode, url, key, caller) as http:
+            records = []
+            directory = Path("reports")
+            directory.mkdir(exist_ok=True)
+            path = directory / f"stack-{mode}.json"
             keys = []
             values = []
             for n, note in enumerate(notes, 1):
+                if deadline is not None and time.monotonic() + 60 > deadline:
+                    raise SystemExit("experiment budget")
                 if n == 3 and mode == "offline":
                     assert query(proc, "truncate-twice") == {"queued": 2}
                 key_id = uuid4()
@@ -265,7 +294,10 @@ def main(mode):
                 elapsed = time.monotonic() - start
                 rows = asyncio.run(
                     inspect_rows(
-                        mode, [key_id], res.text if res.status_code == 200 else None
+                        mode,
+                        [key_id],
+                        res.text if res.status_code == 200 else None,
+                        caller=caller,
                     )
                 )
                 print(
@@ -289,7 +321,44 @@ def main(mode):
                     ],
                     flush=True,
                 )
-                audit(gw, res, seen, mode, note)
+                stats = query(proc, "stats")
+                arrived = stats["gateway"] - len(seen)
+                started = int(res.headers["x-agent-model-calls"]) + int(
+                    res.headers["x-extraction-attempts"]
+                )
+                records.append(
+                    dict(
+                        case=n,
+                        trace=res.headers["x-trace-id"],
+                        request=res.headers["x-request-id"],
+                        http=res.status_code,
+                        client_ms=round(elapsed * 1000, 3),
+                        server_timing=res.headers["server-timing"],
+                        sources=res.headers["x-action-sources"],
+                        started=started,
+                        routing=int(res.headers["x-agent-model-calls"]),
+                        extraction=int(res.headers["x-extraction-attempts"]),
+                        save=int(res.headers["x-save-calls"]),
+                        received=arrived,
+                        audit_lost=stats["lost"],
+                        rows=len(rows),
+                    )
+                )
+                path.write_text(json.dumps(records, indent=2))
+                if started != arrived:
+                    raise SystemExit(
+                        "POST did not reach lab"
+                        if arrived < started
+                        else "unexpected POST"
+                    )
+                entries = audit(gw, res, seen, mode, note)
+                timings = query(proc, "timings")
+                for info in entries:
+                    info.update(timings.get(info["request_id"], {}))
+                    assert info["wire_requests"] == 1
+                records[-1]["gateway"] = entries
+                path.write_text(json.dumps(records, indent=2))
+                assert stats["lost"] == 0
                 if res.status_code != 200:
                     print(
                         "error",
@@ -316,25 +385,64 @@ def main(mode):
                 if mode == "offline":
                     assert (
                         row["attempt_count"] == (3 if n == 3 else 1)
-                        and res.headers["x-action-source"] == "scripted"
+                        and res.headers["x-agent-model-calls"] == "0"
                     )
+                assert res.headers["x-action-source"] == "policy_enforced"
+                assert (
+                    int(res.headers["x-operation-attempts-used"])
+                    == row["attempt_count"]
+                )
+                assert res.headers["x-action-sources"].split(",") == [
+                    "scripted" if mode == "offline" else "model_selected"
+                ] * row["attempt_count"] + ["policy_enforced"]
                 ClinicalNoteResult.model_validate(res.json())
                 jsonschema.Draft202012Validator(CLINICAL_NOTE_SCHEMA).validate(
                     res.json()
                 )
                 values.append(res.json())
                 assert elapsed < 55
+                replay = http.post(
+                    PATH, json=note, headers={"Idempotency-Key": str(key_id)}
+                )
+                assert replay.status_code == 200 and replay.json() == res.json()
+                assert replay.headers["x-save-status"] == "already_saved"
+                assert all(
+                    replay.headers[k] == "0"
+                    for k in (
+                        "x-extraction-attempts",
+                        "x-save-calls",
+                        "x-agent-model-calls",
+                    )
+                )
+                assert all(
+                    replay.headers[k] == res.headers[k]
+                    for k in (
+                        "x-result-id",
+                        "x-gateway-request-id",
+                        "x-operation-attempts-used",
+                    )
+                )
+                assert query(proc, "stats") == stats
+                if mode == "ollama" and n < len(notes):
+                    assess(values, "live")
+                records[-1]["replay"] = True
+                path.write_text(json.dumps(records, indent=2))
             stats = query(proc, "stats")
             assert stats["gateway"] == len(seen) and not stats["lost"]
             if mode == "offline":
                 assert stats["provider"] == 7 == len(seen)
-            else:
-                from quality import evaluate
-
-                print("fact checks", evaluate(values))
-            assert len(asyncio.run(inspect_rows(mode, keys))) == 5
-            print("verified", stats, "rows", 5)
+            saved = asyncio.run(inspect_rows(mode, keys, caller=caller))
+            assert len(saved) == len({row["result_id"] for row in saved}) == 5
+            if evidence is not None:
+                evidence["stack"] = "PASS"
+            print("technical PASS", mode, stats, "rows", 5, "replays", 5)
+            if mode == "ollama":
+                if assess(values, "live")["status"] != "PASS":
+                    raise SystemExit("quality failed or incomplete")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except Exception:
+        raise SystemExit("stack inspection failed") from None

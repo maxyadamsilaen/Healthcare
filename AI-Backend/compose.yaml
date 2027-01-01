@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${RESULTS_ADMIN_PASSWORD:?}
       POSTGRES_DB: postgres
     command: [postgres, -c, shared_buffers=32MB, -c, max_connections=25, -c, log_statement=none, -c, log_min_error_statement=panic, -c, log_error_verbosity=terse]
-    ports: ["127.0.0.1:55434:5432"]
+    ports: ["127.0.0.1:${RESULTS_PORT:-55434}:5432"]
     volumes: [results:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "results_admin", "-d", "postgres"]

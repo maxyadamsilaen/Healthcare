@@ -91,7 +91,7 @@ async def test_retry_only_third():
                                     await c.get("/health/readiness")
                                 ).status_code == 200
                                 break
-                            except httpx.ConnectError:
+                            except (httpx.ConnectError, httpx.ConnectTimeout):
                                 await asyncio.sleep(0.05)
                     results = {}
                     for i in [0, 1, 2, 3, 4, 2]:

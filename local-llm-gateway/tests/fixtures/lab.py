@@ -5,6 +5,7 @@ import json
 import os
 import random
 import sys
+import time
 from contextlib import AsyncExitStack
 
 from pytest_socket import socket_allow_hosts
@@ -17,8 +18,10 @@ async def main():
     from gateway.infrastructure.settings import Settings
     from gateway.interface.api import create
     from tests.conftest import serve
+    from tests.fixtures.diagnostic import current, observe, probe
     from tests.fixtures.provider import fixture
 
+    spans = {}
     mode = sys.argv[1]
     assert mode in ("offline", "ollama")
     cfg = Settings(mode=mode, profile="fast" if mode == "ollama" else "default")
@@ -33,6 +36,16 @@ async def main():
                 and scope["path"] == "/v1/chat/completions"
             ):
                 counts[name] += 1
+                if name == "gateway":
+                    sample = {"start": time.monotonic()}
+                    token = current.set(sample)
+                    try:
+                        return await app(scope, receive, send)
+                    finally:
+                        current.reset(token)
+                        sample.pop("start", None)
+                        rid = scope["state"]["rid"]
+                        spans.setdefault(rid, {}).update(sample)
             await app(scope, receive, send)
 
         return handle
@@ -46,9 +59,15 @@ async def main():
             )
         app = create(cfg, os.environ["TEST_DSN"], urls)
         url = await stack.enter_async_context(serve(counted(app, "gateway")))
+        observe(app.state, spans)
         print(json.dumps({"url": url}), flush=True)
         while line := await asyncio.to_thread(sys.stdin.readline):
-            if mode == "offline" and line.strip() == "truncate-twice":
+            if line.startswith("probe "):
+                result = await probe(app.state, json.loads(line[6:]))
+            elif line.strip() == "timings":
+                await asyncio.wait_for(app.state.audit.flush(), 10)
+                result = dict(spans)
+            elif mode == "offline" and line.strip() == "truncate-twice":
                 provider.state.actions.extend(["truncate", "truncate"])
                 result = {"queued": 2}
             elif line.strip() == "stats":

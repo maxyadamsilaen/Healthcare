@@ -28,8 +28,12 @@ def outcome(response, operation):
             or h["x-simulated"] not in ("true", "false")
             or h["x-save-status"] not in ("saved", "already_saved")
             or not 0 <= int(h["x-extraction-attempts"]) <= 10
-            or not 0 <= int(h["x-agent-model-calls"]) <= 11
-            or not 1 <= int(h["x-saved-attempts"]) <= 10
+            or not 0 <= int(h["x-agent-model-calls"]) <= 10
+            or not 1
+            <= int(h["x-saved-attempts"])
+            == int(h["x-operation-attempts-used"])
+            <= 10
+            or int(h["x-extraction-attempts"]) > int(h["x-operation-attempts-used"])
         ):
             raise ValueError()
         result = response.json()
@@ -82,6 +86,8 @@ def process(client, notes, operation=None):
                 h["x-simulated"] if value else "unknown",
                 "extractions",
                 h.get("x-extraction-attempts", "?"),
+                "used",
+                h.get("x-operation-attempts-used", "?"),
                 "routing",
                 h.get("x-agent-model-calls", "?"),
                 "result_id",
