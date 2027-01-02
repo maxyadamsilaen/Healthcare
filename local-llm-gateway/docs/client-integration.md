@@ -15,6 +15,6 @@ Contoh bentuk payload generik untuk POST /v1/chat/completions. Ganti identifier 
 }
 ```
 
-Untuk penggunaan Healthcare pakai [klien backend](../../AI-Backend/README.md) yang memverifikasi manifest lengkap. Gateway tidak mengenal ID uji, jawaban atau kebijakan domain. Opsi local-only ditolak. Model mentah, URL, key dan header tambahan dalam body ditolak. Hanya alias terdaftar.
+Contoh integrasi tersedia di [adapter ClinicOS](../../ClinicOS-Backend/gateway.py). Adapter memeriksa readiness, alias dan metadata respons Gemini. Gateway tidak mengenal ID uji, jawaban atau kebijakan domain. Opsi local-only ditolak. Model mentah, URL, key dan header tambahan dalam body ditolak. Hanya alias terdaftar.
 
 Cocokkan X-Request-ID dengan gateway_metadata.request_id dan periksa trace, mode, provider, deployment, model, simulated, attempts=1 dan fallback=false. Untuk SSE, metadata di akhir sebelum DONE pada sukses. Hentikan batch pada 429 dan hormati Retry-After bila tersedia. Jangan menyimpulkan kuota harian habis. Jangan mencoba provider lain. Periksa /v1/usage?trace=UUID dan /v1/requests/UUID atau [SQL](trace.sql) dengan scope principal. Error dan audit hanya memakai kode teknis.

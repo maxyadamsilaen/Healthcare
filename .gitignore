@@ -1,4 +1,27 @@
-/.venv/
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Python tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local runs and reports
 /.clinic-run/
 /output/
-__pycache__/
+*.log

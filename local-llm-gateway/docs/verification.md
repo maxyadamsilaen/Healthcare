@@ -4,16 +4,16 @@
 
 UV_OFFLINE=1 LAB_TEST_PORT=55452 make -C local-llm-gateway verify lulus 168 tes unik (68 unit, 21 kontrak, 72 integrasi, 7 E2E). Nol gagal atau skip. 32 peringatan dari Pydantic terkait tipe SDK dan pytest-socket pada uji larangan koneksi. Ruff, format, mypy lulus. Statement 99,21%, branch 96,07%, gabungan dan kritis 98,61%. Compose config lulus. Migrasi baru dijalankan dua kali pada database tes terisolasi dan salinan baseline di port 55450. Seluruh 75 baris audit lama tetap identik di kolom asal, provider lama NULL.
 
-Kedua adapter lolos pemeriksaan HTTP dengan transport intersepsi. Sesi verify-stack-test di backend membuktikan 14 POST ke stub HTTP lokal, 14 baris audit dan nol audit hilang. Uji batas sesi mencegah kiriman ke-11. Tidak ada panggilan inferensi eksternal. Gemini live BLOCKED karena konfirmasi Free Tier dan kredensial server belum tersedia. OpenAI live NOT RUN. Biaya, latensi vendor dan validitas model pada akun belum terukur. Lihat [matriks](test-matrix.md) dan [laporan stack](../../AI-Backend/docs/verification.md).
+Kedua adapter lolos pemeriksaan HTTP dengan transport intersepsi. Sesi historis lintas layanan mencatat 14 POST ke stub HTTP lokal, 14 baris audit dan nol audit hilang. Uji batas sesi mencegah kiriman ke-11. Tidak ada panggilan inferensi eksternal. Gemini live BLOCKED karena konfirmasi Free Tier dan kredensial server belum tersedia. OpenAI live NOT RUN. Biaya, latensi vendor dan validitas model pada akun belum terukur. Lihat [matriks](test-matrix.md).
 
 ## Inventaris referensi lama setelah migrasi
 
-Pencarian mencakup nama provider, profil, port lama, offline, mock dan fixture. Daftar lokasi per baris untuk checkout lokal tersimpan di AI-Backend/reports/cloud-inventory.txt. Referensi tersisa berada dalam kelompok berikut.
+Pencarian mencakup nama provider, profil, port lama, offline, mock dan fixture. Referensi tersisa berada dalam kelompok berikut.
 
 - SQL 001/002 dan kompatibilitas 003, serta klien yang membaca asal replay historis. Tidak ada insert baru untuk asal lama.
 - Pemeriksaan penolakan konfigurasi usang di doctor, settings dan stack.yaml. HF_HUB_OFFLINE mencegah unduhan.
 - Tes penolakan, regresi, mock HTTP, direktori tests/fixtures dan pemanggilan lab khusus tes, serta pengaturan fixture pytest.
-- README untuk daftar perintah pensiun, laporan arsip kedua service dan prompt lama di root. Arsip tersebut tidak dipakai runtime.
+- README untuk daftar perintah pensiun, laporan arsip Gateway dan prompt lama di root. Arsip tersebut tidak dipakai runtime.
 
 ---
 
