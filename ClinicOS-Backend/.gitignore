@@ -1,0 +1,29 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python environments and tool caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*~
+
+# Local runs, measurements and diagnostic files
+output/
+*.log
+*.tmp
