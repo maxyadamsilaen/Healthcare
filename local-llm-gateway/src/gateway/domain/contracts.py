@@ -101,6 +101,8 @@ class Stream(Strict):
 
 
 class Options(Strict):
+    expected_provider: Name | None = None
+    expected_model: Name | None = None
     client_trace_id: Name | None = None
     client_request_id: Name | None = None
     caller_app: Name | None = None

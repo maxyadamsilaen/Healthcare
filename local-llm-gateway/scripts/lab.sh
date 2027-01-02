@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-case "$1" in test|gemini) ;; *) exit 1;; esac
+case "$1" in test|gemini|configured) ;; *) exit 1;; esac
 port=${LAB_TEST_PORT:-55452}
 case "$port" in 55[4-9][0-9][0-9]) ;; *) exit 1;; esac
 . "./.run/audit-$port.env"

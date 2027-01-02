@@ -23,14 +23,16 @@ async def main():
 
         configure()
         if (
-            sys.argv[1] != "gemini"
+            sys.argv[1] not in ("gemini", "configured")
             or os.environ["LLM_PROVIDER"] != "gemini"
             or os.getenv("OPENAI_ENABLED", "false").lower() != "false"
         ):
             raise SystemExit("Blocked provider selection")
-    os.environ.update(
-        CLIENT_A_KEY=os.environ["LAB_KEY"], CLIENT_B_KEY="b-" + os.environ["LAB_KEY"]
-    )
+    if sys.argv[1] != "configured":
+        os.environ.update(
+            CLIENT_A_KEY=os.environ["LAB_KEY"],
+            CLIENT_B_KEY="b-" + os.environ["LAB_KEY"],
+        )
     from gateway.infrastructure.settings import Settings
     from gateway.interface.api import create
     from tests.conftest import serve
@@ -73,6 +75,9 @@ async def main():
                     provider=app.state.adapter.wire.sent,
                     lost=app.state.audit.lost,
                 )
+            elif simulated and line.startswith("completion "):
+                provider.state.completions = json.loads(line.split(" ", 1)[1])
+                result = {"configured": True}
             elif simulated and line.strip() == "truncate-twice":
                 provider.state.actions.extend(["ok", "truncate", "ok", "truncate"])
                 result = {"queued": 2}

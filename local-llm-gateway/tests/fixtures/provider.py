@@ -15,6 +15,7 @@ def fixture(record=False):
     app = FastAPI()
     s = app.state
     s.calls = []
+    s.completions = {}
     s.actions = deque()
     s.barrier = None
     s.release = asyncio.Event()
@@ -46,6 +47,8 @@ def fixture(record=False):
                     if template
                     else json.dumps({"value": "demo"})
                 )
+                if template and template.name in s.completions:
+                    text = json.dumps(s.completions[template.name])
             except (ValueError, KeyError, IndexError, TypeError, RecursionError):
                 return JSONResponse({"error": {"message": "unsupported schema"}}, 400)
         if action == "truncate":

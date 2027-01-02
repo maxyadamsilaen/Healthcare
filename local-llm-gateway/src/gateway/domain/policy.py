@@ -82,6 +82,11 @@ def plan(reg, client, req, ready, skips, counter=estimate_input):
     if o.retry or o.fallback_strategy != "none" or o.fallback_models:
         raise Fault(400, "single_attempt_required")
     (t,) = reg.targets
+    if o.expected_provider not in (None, t.provider) or o.expected_model not in (
+        None,
+        t.model,
+    ):
+        raise Fault(409, "target_mismatch")
     if not t.active or t.id not in ready:
         skips[t.id] = "unavailable"
         raise Fault(503, "unavailable")

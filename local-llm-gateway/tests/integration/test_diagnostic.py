@@ -288,3 +288,51 @@ async def test_block_cross_origin(env, monkeypatch, mode):
         assert not hits and adapter.wire.sent == 0
     finally:
         await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "patch", [{}, {"expected_provider": "openai"}, {"expected_model": "changed"}]
+)
+async def test_pinned_after_readiness(lab, patch):
+    from tests.conftest import MIN, PATH
+
+    ready = (await lab.a.get(lab.url[:-3] + "/health/readiness")).json()
+    opts = (
+        dict(expected_provider=ready["provider"], expected_model=ready["model"]) | patch
+    )
+    r = await lab.a.post(PATH, json=MIN | dict(gateway_options=opts))
+    assert r.status_code == (409 if patch else 200)
+    assert len(lab.m.calls) == int(not patch)
+    if patch:
+        assert r.json()["error"]["code"] == "target_mismatch"
+
+
+async def test_changed_target(lab):
+    from tests.conftest import MIN, PATH
+
+    ready = (await lab.a.get(lab.url[:-3] + "/health/readiness")).json()
+    lab.s.reg.targets[0].provider = "openai"
+    response = await lab.a.post(
+        PATH, json=MIN | dict(gateway_options=dict(expected_provider=ready["provider"]))
+    )
+    assert response.status_code == 409 and not lab.m.calls
+
+
+async def test_blank_completion(env, monkeypatch):
+    seen = []
+
+    def send(req):
+        seen.append(req.url)
+        data = reply("gemini")
+        data["choices"][0]["message"]["content"] = "  "
+        return httpx.Response(200, json=data)
+
+    t, adapter = configured(monkeypatch, "gemini", send)
+    try:
+        with pytest.raises(Fault, match="provider_protocol"):
+            await adapter.complete(
+                t, Request.model_validate(formatted(ORDER)).payload(), 45
+            )
+        assert len(seen) == 1
+    finally:
+        await adapter.close()

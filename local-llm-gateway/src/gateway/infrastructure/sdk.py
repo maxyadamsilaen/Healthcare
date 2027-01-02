@@ -119,6 +119,10 @@ class Wire(httpx.AsyncBaseTransport):
                 if (
                     raw.get("model") != MODELS[self.mode]
                     or msg.get("role") != "assistant"
+                    or (
+                        choice.get("finish_reason") == "stop"
+                        and not (msg.get("content") or "").strip()
+                    )
                     or msg.get("refusal") is not None
                     or msg.get("function_call") is not None
                     or (
